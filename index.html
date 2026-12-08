@@ -40,6 +40,18 @@
     <button class="big-btn" id="btnImport">
       <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>匯入 Garmin CSV
     </button>
+    <button class="big-btn" id="btnManual">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>手動新增跑步
+    </button>
+    <div class="card" id="manualForm" hidden>
+      <div class="card-title">手動新增跑步（數字可在 Garmin Connect App 查看）</div>
+      <label class="kv"><span>日期</span><input type="date" id="mDate"></label>
+      <label class="kv"><span>距離 km</span><input type="text" id="mKm" inputmode="decimal" placeholder="8.02"></label>
+      <label class="kv"><span>時間（選填）</span><input type="text" id="mTime" inputmode="numeric" placeholder="52:30"></label>
+      <label class="kv"><span>平均心率（選填）</span><input type="text" id="mHr" inputmode="numeric" placeholder="138"></label>
+      <p class="err" id="mErr" role="alert"></p>
+      <div class="btn-row end"><button class="text-btn muted" id="mCancel">取消</button><button class="text-btn" id="mSave">儲存</button></div>
+    </div>
     <button class="big-btn primary" id="btnReview">
       <svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.8L12 15.5l-1.8-4.7L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>本週 AI 審視
     </button>

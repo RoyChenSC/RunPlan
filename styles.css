@@ -166,6 +166,15 @@ details summary { cursor: pointer; }
   max-width: calc(100vw - 32px); width: max-content; text-align: center; box-shadow: 0 6px 20px rgba(0, 0, 0, .2);
 }
 
+/* v1.0.2：手動新增跑步、刪除紀錄 */
+.today .act { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+.today .act .tag { white-space: nowrap; flex: none; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 999px; background: rgba(255, 255, 255, .3); }
+.today .act .del { margin-left: auto; width: 28px; height: 28px; border-radius: 50%; font-size: 18px; line-height: 1; color: #fff; opacity: .8; flex: none; }
+.today .act .del:active { background: rgba(255, 255, 255, .25); }
+.btn-row.end { justify-content: flex-end; }
+.text-btn.muted { color: var(--muted); }
+.err:empty { display: none; }
+
 /* 系統設定「減少動態效果」時不播放動畫 */
 @media (prefers-reduced-motion: reduce) {
   .view.active { animation: none; }

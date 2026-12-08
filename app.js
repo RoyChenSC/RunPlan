@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -52,6 +52,7 @@ function blank() {
     over: {},        // AI 調整後的週課表：{ 週一日期: { days: [7], note, at } }
     reviews: [],     // 審視紀錄：{ week, at, note }
     feel: {},        // 每週感受：{ 週一日期: 文字 }
+    gone: [],        // 使用者刪除的 Garmin 紀錄 id（再次匯入 CSV 時不會加回來）
   };
 }
 function load() {
@@ -61,7 +62,7 @@ function load() {
     const b = blank();
     return {
       ...b, ...d, set: { ...b.set, ...(d.set || {}) },
-      acts: Array.isArray(d.acts) ? d.acts : [], over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {},
+      acts: Array.isArray(d.acts) ? d.acts : [], over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [],
     };
   } catch (e) { return blank(); }
 }
@@ -284,8 +285,8 @@ function importCSV(text) {
   const map = mapHeader(rows[0]);
   const miss = ['date', 'dist'].filter((k) => map[k] == null);
   if (miss.length) return { error: `找不到「${miss.map((k) => (k === 'date' ? '日期' : '距離')).join('、')}」欄位。檔案的欄位是：${rows[0].slice(0, 12).join('、')}${rows[0].length > 12 ? '…' : ''}` };
-  let add = 0, dup = 0, skip = 0;
-  const seen = new Set(data.acts.map((a) => a.id));
+  let add = 0, dup = 0, skip = 0, rep = 0;
+  const seen = new Set([...data.acts.map((a) => a.id), ...data.gone]);
   for (const r of rows.slice(1)) {
     const type = map.type != null ? r[map.type] : '';
     if (map.type != null && !isRun(type)) { skip++; continue; }
@@ -296,6 +297,9 @@ function importCSV(text) {
     const id = `${dt.date} ${dt.hm}|${r1(km)}`;
     if (seen.has(id)) { dup++; continue; }
     seen.add(id);
+    // 同一天、距離相差 0.5 km 內的手動紀錄，用 Garmin 的資料取代（避免重複計算）
+    const mi = data.acts.findIndex((a) => a.manual && a.date === dt.date && Math.abs(a.km - km) <= .5);
+    if (mi >= 0) { data.acts.splice(mi, 1); rep++; }
     data.acts.push({
       id, date: dt.date, km: Math.round(km * 100) / 100, sec: sec || null,
       hr: map.hr != null ? num(r[map.hr]) : null, maxHr: map.maxHr != null ? num(r[map.maxHr]) : null,
@@ -305,7 +309,7 @@ function importCSV(text) {
   }
   data.acts.sort((a, b) => (a.id < b.id ? -1 : 1));
   save();
-  return { add, dup, skip, noType: map.type == null };
+  return { add, dup, skip, rep, noType: map.type == null };
 }
 // 讀檔：先用 UTF-8，失敗再試 Big5；都失敗明確提示
 function decodeFile(buf) {
@@ -313,6 +317,31 @@ function decodeFile(buf) {
     try { return new TextDecoder(enc, { fatal: true }).decode(buf); } catch (e) { /* 換下一種編碼 */ }
   }
   return null;
+}
+
+// 手動新增：日期、距離必填；時間（例 52:30 或 1:05:00）、平均心率選填
+function addManual(date, kmTxt, timeTxt, hrTxt) {
+  if (!isKey(date)) return { error: '請選日期' };
+  if (date > todayKey()) return { error: '不能新增未來的日期' };
+  const km = num(kmTxt);
+  if (km == null || km <= 0 || km > 100) return { error: '距離請填 0.1–100 km' };
+  let sec = null;
+  if (String(timeTxt || '').trim()) {
+    sec = parseTime(timeTxt);
+    if (!sec) return { error: '時間格式例如 52:30 或 1:05:00' };
+    const pace = sec / km;
+    if (pace < 150 || pace > 1200) return { error: `配速 ${fmtPace(pace)}/km 不合理，請確認距離與時間` };
+  }
+  let hr = null;
+  if (String(hrTxt || '').trim()) {
+    hr = num(hrTxt);
+    if (hr == null || hr < 60 || hr > 220) return { error: '平均心率請填 60–220' };
+    hr = Math.round(hr);
+  }
+  data.acts.push({ id: `${date} manual-${Date.now()}`, date, km: Math.round(km * 100) / 100, sec, hr, maxHr: null, title: '', kind: '手動', manual: true });
+  data.acts.sort((a, b) => (a.id < b.id ? -1 : 1));
+  save();
+  return { date };
 }
 
 // ---------- AI 審視 ----------
@@ -354,7 +383,7 @@ function buildPrompt(rv, next, feel) {
   lines.push('## 本週每次跑步（Garmin）', '| 日期 | 距離 km | 時間 | 配速 | 平均心率 | 最大心率 |', '|---|---|---|---|---|---|');
   const acts = actsIn(rv);
   if (!acts.length) lines.push('| （本週沒有匯入的跑步紀錄） | | | | | |');
-  acts.forEach((a) => lines.push(`| ${a.date}（${DAYN[dayIdx(a.date)]}） | ${r1(a.km)} | ${a.sec ? fmtTime(a.sec) : '-'} | ${a.sec ? fmtPace(a.sec / a.km) : '-'} | ${a.hr || '-'} | ${a.maxHr || '-'} |`));
+  acts.forEach((a) => lines.push(`| ${a.date}（${DAYN[dayIdx(a.date)]}）${a.manual ? '手動' : ''} | ${r1(a.km)} | ${a.sec ? fmtTime(a.sec) : '-'} | ${a.sec ? fmtPace(a.sec / a.km) : '-'} | ${a.hr || '-'} | ${a.maxHr || '-'} |`));
   if (w) { lines.push('', '## 本週原本的課表'); daysOf(w).forEach((d, i) => lines.push(`- 週${DAYN[i]}：${dayLine(d, addDays(rv, i))}`)); }
   lines.push('', '## 我這週的感受', feel && feel.trim() ? feel.trim() : '（未填）', '');
   if (wn) {
@@ -450,7 +479,7 @@ function renderDay(d, k) {
   const a = actsOn(k);
   const card = $('#dayCard');
   card.className = `today${d.type === 'rest' ? ' rest' : ''}`;
-  const doneTxt = a.length ? `<div class="d-done">已完成：${a.map((x) => `${r1(x.km)} km${x.sec ? ` · ${fmtTime(x.sec)} · ${fmtPace(x.sec / x.km)}/km` : ''}${x.hr ? ` · 心率 ${x.hr}` : ''}`).join('<br>')}</div>` : '';
+  const doneTxt = a.length ? `<div class="d-done">已完成：${a.map((x) => `<div class="act">${x.manual ? '<span class="tag">手動</span>' : ''}${r1(x.km)} km${x.sec ? ` · ${fmtTime(x.sec)} · ${fmtPace(x.sec / x.km)}/km` : ''}${x.hr ? ` · 心率 ${x.hr}` : ''}<button class="del" data-del="${esc(x.id)}" aria-label="刪除這筆紀錄">×</button></div>`).join('')}</div>` : '';
   card.innerHTML = `<div class="d-when">${when} · ${md(k)}</div>
     <div class="d-title">${TYPES[d.type] || d.type}${d.type === 'rest' ? '' : ` ${r1(d.km)} km`}</div>
     <div class="d-desc">${esc(describe(d, k))}</div>${doneTxt}`;
@@ -509,6 +538,33 @@ function bind() {
   $('#days').addEventListener('click', (e) => { const b = e.target.closest('.day'); if (b) { selDay = b.dataset.k; renderWeek(); } });
 
   $('#btnImport').addEventListener('click', () => $('#csvFile').click());
+
+  // 手動新增跑步（沒有電腦、CSV 匯不出來時的備案）
+  $('#btnManual').addEventListener('click', () => {
+    const f = $('#manualForm');
+    f.hidden = !f.hidden;
+    if (!f.hidden) {
+      $('#mDate').value = selDay <= todayKey() ? selDay : todayKey();
+      $('#mKm').value = ''; $('#mTime').value = ''; $('#mHr').value = ''; $('#mErr').textContent = '';
+      $('#mKm').focus();
+    }
+  });
+  $('#mCancel').addEventListener('click', () => { $('#manualForm').hidden = true; });
+  $('#mSave').addEventListener('click', () => {
+    const r = addManual($('#mDate').value, $('#mKm').value, $('#mTime').value, $('#mHr').value);
+    if (r.error) { $('#mErr').textContent = r.error; return; }
+    $('#manualForm').hidden = true;
+    viewWeek = mondayOf(r.date); selDay = r.date; renderAll(); toast('已新增跑步紀錄');
+  });
+  $('#dayCard').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-del]');
+    if (!b || !confirm('刪除這筆跑步紀錄？')) return;
+    const a = data.acts.find((x) => x.id === b.dataset.del);
+    if (!a) return;
+    data.acts = data.acts.filter((x) => x !== a);
+    if (!a.manual) data.gone.push(a.id);
+    save(); renderAll(); toast('已刪除');
+  });
   $('#csvFile').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
@@ -516,7 +572,7 @@ function bind() {
     if (text == null) { $('#importInfo').textContent = '讀取失敗：檔案不是 UTF-8 或 Big5 編碼。請從 Garmin Connect 網頁重新匯出 CSV。'; return; }
     const r = importCSV(text);
     if (r.error) { $('#importInfo').textContent = `匯入失敗：${r.error}`; return; }
-    $('#importInfo').textContent = `新增 ${r.add} 筆跑步，略過重複 ${r.dup} 筆、非跑步或無效 ${r.skip} 筆。${r.noType ? '（檔案沒有活動類型欄位，全部當成跑步）' : ''}`;
+    $('#importInfo').textContent = `新增 ${r.add} 筆跑步${r.rep ? `（其中 ${r.rep} 筆取代手動紀錄）` : ''}，略過重複 ${r.dup} 筆、非跑步或無效 ${r.skip} 筆。${r.noType ? '（檔案沒有活動類型欄位，全部當成跑步）' : ''}`;
     toast(`匯入完成：新增 ${r.add} 筆`);
     renderAll();
   });
