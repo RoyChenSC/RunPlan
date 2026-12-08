@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -53,6 +53,8 @@ function blank() {
     reviews: [],     // 審視紀錄：{ week, at, note }
     feel: {},        // 每週感受：{ 週一日期: 文字 }
     gone: [],        // 使用者刪除的 Garmin 紀錄 id（再次匯入 CSV 時不會加回來）
+    body: {},        // 每週身體狀況：{ 週一日期: 0 正常／1 有點痠痛／2 疼痛 }
+    rule: {},        // 每週規則檢查的處理：{ 被檢查週的週一: 'applied' | 'skipped' }
   };
 }
 function load() {
@@ -65,7 +67,7 @@ function load() {
     if ((d.ver || 1) < 2) { if (set.start === '2026-12-14') set.start = b.set.start; if (d.set && d.set.recovWeeks == null) set.recovWeeks = b.set.recovWeeks; }
     return {
       ...b, ...d, ver: 2, set,
-      acts: Array.isArray(d.acts) ? d.acts : [], over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [],
+      acts: Array.isArray(d.acts) ? d.acts : [], over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {},
     };
   } catch (e) { return blank(); }
 }
@@ -418,7 +420,7 @@ function buildPrompt(rv, next, feel) {
   if (!acts.length) lines.push('| （本週沒有匯入的跑步紀錄） | | | | | |');
   acts.forEach((a) => lines.push(`| ${a.date}（${DAYN[dayIdx(a.date)]}）${a.manual ? '手動' : ''} | ${r1(a.km)} | ${a.sec ? fmtTime(a.sec) : '-'} | ${a.sec ? fmtPace(a.sec / a.km) : '-'} | ${a.hr || '-'} | ${a.maxHr || '-'} |`));
   if (w) { lines.push('', '## 本週原本的課表'); daysOf(w).forEach((d, i) => lines.push(`- 週${DAYN[i]}：${dayLine(d, addDays(rv, i))}`)); }
-  lines.push('', '## 我這週的感受', feel && feel.trim() ? feel.trim() : '（未填）', '');
+  lines.push('', '## 我這週的感受', `身體狀況：${BODY[+(data.body[rv] || 0)]}`, feel && feel.trim() ? feel.trim() : '（未填其他感受）', '');
   if (wn) {
     lines.push(`## 原訂下週課表（${next} 起，第 ${wn.n} 週，${PHASES[wn.phase]}${wn.recovery ? '，恢復週' : ''}，合計 ${r1(kmOfDays(daysOf(wn)))} km）`);
     daysOf(wn).forEach((d, i) => lines.push(`- 週${DAYN[i]}：${dayLine(d, addDays(next, i))}`));
@@ -473,11 +475,84 @@ function checkPlan(days, rv, next) {
   return warn;
 }
 
+
+// ---------- 每週規則檢查（不用 AI，週一自動比對上週並建議本週課表） ----------
+// 門檻是本 App 的保守設計（研究沒有經驗證的量化公式），與課表本身的 10%／110% 原則一致。
+const BODY = ['正常', '有點痠痛', '疼痛'];
+const QUALITY = ['tempo', 'interval', 'mp', 'test'];
+const ruleWeeks = () => { const cur = mondayOf(todayKey()); return { rv: addDays(cur, -7), next: cur }; };
+function ruleCheck(rv, next) {
+  const w = weekOf(rv), wn = weekOf(next);
+  if (!w || !wn) return null;
+  const o = data.over[next];
+  if (o && o.src !== 'rule') return { ai: true };
+  const plan = daysOf(w), old = wn.days;                    // 本週以原始課表為準（避免重複套用）
+  const P = kmOfDays(plan), acts = actsIn(rv), A = sumKm(acts);
+  const body = +(data.body[rv] || 0);
+  const c = P ? A / P : 1;
+  const hi = +data.set.z2Hi || hrCap();
+  const easyHr = acts.filter((a) => a.hr && ['easy', 'lsd'].includes((plan[dayIdx(a.date)] || {}).type)).map((a) => a.hr);
+  const avgHr = easyHr.length ? Math.round(easyHr.reduce((x, y) => x + y, 0) / easyHr.length) : 0;
+  const reasons = [];
+  let cap = Infinity, noQ = false, deep = false;
+  if (P > 0 && !acts.length) reasons.push('上週沒有跑步紀錄。若有跑，請先匯入 CSV 或手動新增。');
+  if (body === 2) {
+    cap = Math.min(cap, 0.7 * (A > 0 ? Math.min(A, P) : P)); noQ = true; deep = true;
+    reasons.push('有疼痛：本週跑量減 30%、取消品質課。疼痛持續或加劇請先就醫，不要忍痛跑。');
+  }
+  if (P > 0 && c < 0.5) {
+    cap = Math.min(cap, 0.7 * P); noQ = true; deep = true;
+    reasons.push(`上週只完成 ${Math.round(c * 100)}%：本週先降到上週計畫的 70%、只跑輕鬆跑，慢慢接回。`);
+  } else if (P > 0 && c < 0.8) {
+    cap = Math.min(cap, P);
+    reasons.push(`上週完成 ${Math.round(c * 100)}%：本週不加量（不超過上週計畫 ${r1(P)} km）。`);
+  }
+  if (body === 1) { cap = Math.min(cap, P || Infinity); reasons.push('有點痠痛：本週不加量，跑前充分暖身。'); }
+  if (avgHr && avgHr > hi + 3) {
+    cap = Math.min(cap, P || Infinity); deep = true;
+    reasons.push(`輕鬆跑平均心率 ${avgHr} 高於 Zone 2 上限 ${hi}：本週不加量，輕鬆跑放慢到心率區間內（可走跑交替）。`);
+  }
+  const long30 = Math.max(0, ...data.acts.filter((a) => a.date > addDays(next, -30) && a.date < next).map((a) => a.km));
+  const hasRace = old.some((d) => d.type === 'race');
+  const t = todayKey();
+  let days = old.map((d) => ({ ...d }));
+  if (!hasRace) {
+    const fut = (i) => addDays(next, i) >= t;
+    if (noQ) days = days.map((d, i) => (fut(i) && QUALITY.includes(d.type) ? { type: 'easy', km: d.km } : d));
+    const fixedKm = kmOfDays(days.filter((d, i) => !fut(i))), futKm = kmOfDays(days.filter((d, i) => fut(i)));
+    const f = cap === Infinity || futKm <= 0 ? 1 : Math.min(1, Math.max(0, cap - fixedKm) / futKm);
+    if (f < 1) {
+      days = days.map((d, i) => {
+        if (!fut(i) || d.type === 'rest') return d;
+        if (d.min) { const min = Math.round(d.min * f / 5) * 5; return min < 15 ? { type: 'rest', km: 0 } : { ...d, min, km: r1(min / 8) }; }
+        const km = Math.round(d.km * f * 2) / 2;
+        return km < 3 ? { type: 'rest', km: 0 } : { ...d, km };
+      });
+    }
+    if (long30 > 0) {
+      const lim = Math.floor(long30 * 1.1 * 2) / 2;
+      let hit = false;
+      days = days.map((d, i) => { if (fut(i) && !d.min && d.km > lim + 0.5) { hit = true; return { ...d, km: lim }; } return d; });
+      if (hit) reasons.push(`單次距離不超過近 30 天最長 ${r1(long30)} km 的 110%（${lim} km）。`);
+    }
+  } else if (reasons.length) reasons.push('本週有比賽，不自動改課表；請用「AI 深入審視」或自行判斷。');
+  const fmt = (d) => `${d.type}|${d.km}|${d.min || 0}`;
+  const changed = days.some((d, i) => fmt(d) !== fmt(old[i]));
+  return { rv, next, P, A, c, body, avgHr, reasons, old, days, changed, deep };
+}
+function ruleNote(r) { return r.reasons.map((x) => x.split('：')[0]).join('；') || '依上週狀況調整'; }
+
 // ---------- 畫面 ----------
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 let viewWeek = mondayOf(todayKey());
 let selDay = todayKey();
+
+const fmtDay = (d) => `${TYPES[d.type]}${d.type === 'rest' ? '' : ` ${d.min ? `${d.min} 分` : r1(d.km)}`}`;
+function cmpHtml(old, days) {
+  return `<table class="cmp">${days.map((d, i) => `<tr><td>${DAYN[i]}</td><td>${fmtDay(old[i])}</td><td class="${fmtDay(old[i]) !== fmtDay(d) ? 'chg' : ''}">→ ${fmtDay(d)}</td></tr>`).join('')}
+      <tr><td></td><td>${r1(kmOfDays(old))} km</td><td class="chg">→ ${r1(kmOfDays(days))} km</td></tr></table>`;
+}
 
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
@@ -507,8 +582,31 @@ function renderWeek() {
   }).join('');
   const o = w && data.over[w.start];
   $('#weekNote').hidden = !o;
-  if (o) $('#weekNote').innerHTML = `<span class="badge ai">AI 調整</span> ${esc(o.note || '本週課表已依審視調整')}`;
+  if (o) $('#weekNote').innerHTML = `<span class="badge ai">${o.src === 'rule' ? '規則調整' : 'AI 調整'}</span> ${esc(o.note || '本週課表已依審視調整')}`;
+  renderRule();
   renderDay(days[dayIdx(selDay)], selDay);
+}
+
+// 本週頁的「上週檢查」卡片（只在看本週時顯示）
+function renderRule() {
+  const box = $('#ruleCard');
+  const { rv, next } = ruleWeeks();
+  const r = viewWeek === next ? ruleCheck(rv, next) : null;
+  if (!r) { box.hidden = true; return; }
+  box.hidden = false;
+  const st = data.rule[rv];
+  const head = `<div class="card-title">上週檢查（${md(rv)}–${md(addDays(rv, 6))}）</div>`;
+  if (r.ai) { box.innerHTML = `${head}<p class="hint">本週已由 AI 審視調整，不再套用規則。</p>`; return; }
+  const seg = `<div class="seg" role="group" aria-label="上週身體狀況"><span>身體狀況</span>${BODY.map((b, i) => `<button class="${r.body === i ? 'on' : ''}" data-body="${i}">${b}</button>`).join('')}</div>`;
+  const sum = `<p class="rule-sum">完成 ${r1(r.A)} / ${r1(r.P)} km${r.P ? `（${Math.round(r.c * 100)}%）` : ''}${r.avgHr ? ` · 輕鬆跑平均心率 ${r.avgHr}` : ''}</p>`;
+  let body;
+  if (st === 'applied') body = '<p class="hint ok">✓ 已套用規則調整（全年頁可還原）。</p>';
+  else if (!r.changed) body = `<p class="hint ok">✓ ${r.reasons.length ? '課表不需更動' : '上週狀況良好，照原計畫進行'}。</p>${r.reasons.map((x) => `<p class="warn">${esc(x)}</p>`).join('')}`;
+  else if (st === 'skipped') body = '<p class="hint">已略過規則建議，照原計畫進行。<button class="text-btn" data-rule="reset">重新顯示</button></p>';
+  else body = `${r.reasons.map((x) => `<p class="warn">⚠ ${esc(x)}</p>`).join('')}${cmpHtml(r.old, r.days)}
+    <div class="btn-row end"><button class="text-btn muted" data-rule="skip">略過</button><button class="text-btn" data-rule="apply">套用到本週</button></div>`;
+  const deep = r.deep && st !== 'applied' ? '<p class="hint">建議這週再用下方「AI 深入審視」請 Claude 看一次。</p>' : '';
+  box.innerHTML = head + sum + seg + body + deep;
 }
 
 function renderDay(d, k) {
@@ -540,12 +638,12 @@ function renderYear() {
     }
     const days = daysOf(w), done = sumKm(actsIn(w.start));
     const tags = [w.recovery && '<span class="badge rec">恢復</span>', days.some((d) => d.type === 'test') && '<span class="badge test">檢驗</span>',
-      data.over[w.start] && '<span class="badge ai">AI</span>', days.some((d) => d.type === 'race') && '<span class="badge test">比賽</span>'].filter(Boolean).join('');
+      data.over[w.start] && `<span class="badge ai">${data.over[w.start].src === 'rule' ? '規則' : 'AI'}</span>`, days.some((d) => d.type === 'race') && '<span class="badge test">比賽</span>'].filter(Boolean).join('');
     html += `<div class="wk${w.start === cur ? ' cur' : ''}" id="wk-${w.start}"><button class="wk-row" data-w="${w.start}">
       <span class="wk-n">第${w.n}週</span><span class="wk-d">${md(w.start)}–${md(addDays(w.start, 6))}${tags}</span>
       <span class="wk-km">${w.start <= cur && done ? `${r1(done)}<small> / </small>` : ''}${r1(kmOfDays(days))}<small> km</small></span></button>
       <div class="wk-days" hidden>${days.map((d, i) => `<div><span class="w">${DAYN[i]}</span><span class="t-${d.type}">${TYPES[d.type]}${d.type === 'rest' ? '' : ` ${amt(d)}`}</span></div>`).join('')}
-      ${data.over[w.start] ? `<p class="hint">AI：${esc(data.over[w.start].note || '')} <button class="text-btn" data-undo="${w.start}">還原原課表</button></p>` : ''}</div></div>`;
+      ${data.over[w.start] ? `<p class="hint">${data.over[w.start].src === 'rule' ? '規則' : 'AI'}：${esc(data.over[w.start].note || '')} <button class="text-btn" data-undo="${w.start}">還原原課表</button></p>` : ''}</div></div>`;
   }
   $('#yearList').innerHTML = html;
 }
@@ -558,7 +656,7 @@ function renderSet() {
   $('#sRecov').value = String(s.recovWeeks);
   const P = paces(todayKey());
   $('#paceInfo').textContent = `估計全馬 ${P.pred ? fmtTime(P.pred) : '—'}（${fmtPace(P.curMP)}/km）→ 目標 ${fmtPace(P.goalMP)}/km。配速跑會從目前實力逐週過渡到目標；檢驗後更新成績即可。輕鬆跑與 LSD：${zoneTxt()}${+s.z2Lo && +s.z2Hi ? '' : '（請填手錶的 Zone 2 數字）'}`;
-  $('#dataInfo').textContent = `已匯入 ${data.acts.length} 筆跑步，${Object.keys(data.over).length} 週經 AI 調整。`;
+  $('#dataInfo').textContent = `已匯入 ${data.acts.length} 筆跑步，${Object.keys(data.over).length} 週經 AI 或規則調整。`;
   $('#verLine').textContent = `跑步計畫 v${VERSION}`;
 }
 
@@ -575,6 +673,29 @@ function bind() {
   $('#prevWeek').addEventListener('click', () => { viewWeek = addDays(viewWeek, -7); renderWeek(); });
   $('#nextWeek').addEventListener('click', () => { viewWeek = addDays(viewWeek, 7); renderWeek(); });
   $('#days').addEventListener('click', (e) => { const b = e.target.closest('.day'); if (b) { selDay = b.dataset.k; renderWeek(); } });
+
+  // 上週檢查：身體狀況、套用、略過
+  $('#ruleCard').addEventListener('click', (e) => {
+    const { rv, next } = ruleWeeks();
+    const b = e.target.closest('[data-body]');
+    if (b) {
+      data.body[rv] = +b.dataset.body;
+      if (data.rule[rv] === 'applied' && data.over[next] && data.over[next].src === 'rule') delete data.over[next];
+      delete data.rule[rv]; save(); renderAll(); return;
+    }
+    const a = e.target.closest('[data-rule]');
+    if (!a) return;
+    if (a.dataset.rule === 'reset') delete data.rule[rv];
+    if (a.dataset.rule === 'skip') data.rule[rv] = 'skipped';
+    if (a.dataset.rule === 'apply') {
+      const r = ruleCheck(rv, next);
+      if (!r || !r.changed) return;
+      data.over[next] = { days: r.days, note: ruleNote(r), at: todayKey(), src: 'rule' };
+      data.rule[rv] = 'applied';
+      toast('本週課表已依規則調整');
+    }
+    save(); renderAll();
+  });
 
   $('#btnImport').addEventListener('click', () => $('#csvFile').click());
 
@@ -635,19 +756,33 @@ function bind() {
       const ok = document.execCommand('copy'); ta.remove(); toast(ok ? '已複製，貼到 Claude 新對話' : '無法自動複製，請展開「預覽內容」手動複製');
     }
   });
+  // 分享到 Claude（iPhone 分享選單）；不支援時退回複製
+  if (navigator.share) $('#rvShare').hidden = false;
+  $('#rvShare').addEventListener('click', async () => {
+    try { await navigator.share({ text: buildPrompt(rv, next, $('#rvFeel').value) }); } catch (e) {
+      if (e && e.name !== 'AbortError') toast('無法分享，請改用「複製審視內容」');
+    }
+  });
+  // 讀取剪貼簿並直接檢查（iPhone 會跳出「貼上」小按鈕，點一下即可）
+  $('#rvPaste').addEventListener('click', async () => {
+    try {
+      const txt = await navigator.clipboard.readText();
+      if (!txt.trim()) { toast('剪貼簿是空的，請先在 Claude 複製回覆'); return; }
+      $('#rvReply').value = txt; doParse();
+    } catch (e) { toast('無法讀取剪貼簿，請長按下方輸入框貼上'); }
+  });
   let parsed = null;
-  $('#rvParse').addEventListener('click', () => {
+  $('#rvParse').addEventListener('click', () => doParse());
+  function doParse() {
     const r = parseReply($('#rvReply').value);
     const box = $('#rvPreview');
     if (r.error) { parsed = null; box.innerHTML = `<p class="err">${esc(r.error)}</p>`; return; }
     parsed = r;
     const wn = weekOf(next);
     const old = wn ? daysOf(wn) : Array.from({ length: 7 }, () => ({ type: 'rest', km: 0 }));
-    const fmt = (d) => `${TYPES[d.type]}${d.type === 'rest' ? '' : ` ${d.min ? `${d.min} 分` : r1(d.km)}`}`;
     const warn = checkPlan(r.days, rv, next);
     box.innerHTML = `${r.week && r.week !== next ? `<p class="warn">回覆的週次是 ${esc(r.week)}，將套用到 ${next} 這週。</p>` : ''}
-      <table class="cmp">${r.days.map((d, i) => `<tr><td>${DAYN[i]}</td><td>${fmt(old[i])}</td><td class="${fmt(old[i]) !== fmt(d) ? 'chg' : ''}">→ ${fmt(d)}</td></tr>`).join('')}
-      <tr><td></td><td>${r1(kmOfDays(old))} km</td><td class="chg">→ ${r1(kmOfDays(r.days))} km</td></tr></table>
+      ${cmpHtml(old, r.days)}
       ${r.note ? `<p class="hint">AI：${esc(r.note)}</p>` : ''}${warn.map((x) => `<p class="warn">⚠ ${esc(x)}</p>`).join('')}
       <button class="big-btn primary" id="rvApply">套用到${tgtName(next)}</button>`;
     $('#rvApply').addEventListener('click', () => {
@@ -658,12 +793,12 @@ function bind() {
       const t = todayKey();
       viewWeek = next; selDay = mondayOf(t) === next ? t : next; renderAll(); toast(`${tgtName(next)}課表已更新`);
     });
-  });
+  }
 
   // 全年：展開週、還原
   $('#yearList').addEventListener('click', (e) => {
     const u = e.target.closest('[data-undo]');
-    if (u) { if (confirm('還原這週為原本的課表？')) { delete data.over[u.dataset.undo]; save(); renderAll(); } return; }
+    if (u) { if (confirm('還原這週為原本的課表？')) { const wk = u.dataset.undo; if ((data.over[wk] || {}).src === 'rule') data.rule[addDays(wk, -7)] = 'skipped'; delete data.over[wk]; save(); renderAll(); } return; }
     const b = e.target.closest('.wk-row');
     if (b) { const d = b.nextElementSibling; d.hidden = !d.hidden; }
   });

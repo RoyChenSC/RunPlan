@@ -37,6 +37,8 @@
       <p class="hint" id="weekNote" hidden></p>
     </div>
 
+    <div class="card" id="ruleCard" hidden></div>
+
     <button class="big-btn" id="btnImport">
       <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>匯入 Garmin CSV
     </button>
@@ -53,7 +55,7 @@
       <div class="btn-row end"><button class="text-btn muted" id="mCancel">取消</button><button class="text-btn" id="mSave">儲存</button></div>
     </div>
     <button class="big-btn primary" id="btnReview">
-      <svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.8L12 15.5l-1.8-4.7L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>本週 AI 審視
+      <svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.8L12 15.5l-1.8-4.7L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>AI 深入審視（每月或有狀況時）
     </button>
     <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
     <p class="hint center" id="importInfo"></p>
@@ -129,7 +131,7 @@
   <div class="sheet-body">
     <header class="sheet-head">
       <button class="text-btn" id="rvClose">關閉</button>
-      <b>本週 AI 審視</b>
+      <b>AI 深入審視</b>
       <span style="width:40px"></span>
     </header>
     <p class="hint" id="rvRange"></p>
@@ -138,17 +140,26 @@
       <textarea id="rvFeel" rows="3" placeholder="例如：週四跑完右膝外側有點緊，睡眠 6 小時，體重 84.2"></textarea>
     </div>
     <div class="card">
-      <div class="card-title">步驟 2：複製給 Claude</div>
-      <button class="big-btn primary" id="rvCopy">
+      <div class="card-title">步驟 2：交給 Claude</div>
+      <button class="big-btn primary" id="rvShare" hidden>
+        <svg viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M6 12v7a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-7"/></svg>分享到 Claude
+      </button>
+      <button class="big-btn" id="rvCopy">
         <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>複製審視內容
       </button>
-      <p class="hint">複製後開啟 Claude App 或 claude.ai，新對話貼上送出。</p>
+      <p class="hint">「分享」後在選單選 Claude App；沒有分享選單時用「複製」，再到 Claude 新對話貼上送出。</p>
       <details><summary class="hint">預覽內容</summary><pre id="rvPrompt"></pre></details>
     </div>
     <div class="card">
       <div class="card-title">步驟 3：貼上 Claude 的回覆</div>
+      <button class="big-btn primary" id="rvPaste">
+        <svg viewBox="0 0 24 24"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h6"/></svg>貼上 Claude 的回覆並檢查
+      </button>
+      <p class="hint">在 Claude 按回覆下方的「複製」，回到這裡按上方按鈕。iPhone 會再跳出「貼上」小按鈕，點一下即可。</p>
+      <details><summary class="hint">手動貼上</summary>
       <textarea id="rvReply" rows="5" placeholder="把 Claude 整段回覆貼在這裡（需含 json 課表）"></textarea>
       <button class="big-btn" id="rvParse">檢查回覆</button>
+      </details>
       <div id="rvPreview"></div>
     </div>
   </div>
