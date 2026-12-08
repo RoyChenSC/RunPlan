@@ -74,7 +74,9 @@
       <label class="kv"><span>比賽日期</span><input type="date" id="sRace"></label>
       <label class="kv"><span>目標時間</span><input type="text" id="sGoal" inputmode="numeric" placeholder="4:00:00"></label>
       <label class="kv"><span>計畫開始日</span><input type="date" id="sStart"></label>
-      <label class="kv"><span>起始週跑量</span><span><input type="number" id="sStartKm" min="10" max="80" step="1"> km</span></label>
+      <label class="kv"><span>賽後恢復</span>
+        <select id="sRecov"><option value="0">不需要</option><option value="1">1 週</option><option value="2">2 週</option><option value="3">3 週</option></select></label>
+      <label class="kv"><span>基礎期起始週跑量</span><span><input type="number" id="sStartKm" min="10" max="80" step="1"> km</span></label>
     </div>
     <div class="card">
       <div class="card-title">目前實力（最近一場比賽或檢驗）</div>
@@ -89,7 +91,8 @@
       <label class="kv"><span>年齡</span><input type="number" id="sAge" min="10" max="90"></label>
       <label class="kv"><span>身高 cm</span><input type="number" id="sHeight" min="100" max="230"></label>
       <label class="kv"><span>體重 kg</span><input type="number" id="sWeight" min="30" max="200" step="0.1"></label>
-      <label class="kv"><span>輕鬆跑心率上限</span><input type="number" id="sHr" min="100" max="190" placeholder="180 − 年齡"></label>
+      <label class="kv"><span>Zone 2 心率（照手錶）</span><span class="z2"><input type="number" id="sZ2Lo" min="80" max="200" inputmode="numeric" placeholder="下限">–<input type="number" id="sZ2Hi" min="80" max="200" inputmode="numeric" placeholder="上限"></span></label>
+      <p class="hint">Garmin Connect App →「裝置」→ 你的手錶 →「使用者設定」→「心率區間」查 Zone 2。沒填時上限用 180 − 年齡。</p>
       <label class="kv col"><span>其他限制（例如：白天重訓、只能晚上跑）</span><textarea id="sLimits" rows="2"></textarea></label>
     </div>
     <div class="card">
@@ -109,7 +112,8 @@
         <li>加量：週跑量每週增幅控制在 10% 內；單次最長距離不超過近 30 天最長一次的 110%（大型 Garmin 研究顯示單次暴增比週增幅更危險）。<a href="https://blogs.bmj.com/bjsm/?p=11751" target="_blank" rel="noopener">BJSM</a></li>
         <li>減量：賽前 3 週，跑量減 40–60%，保留配速課。<a href="https://pubmed.ncbi.nlm.nih.gov/37163550/" target="_blank" rel="noopener">2023 統合分析</a>、<a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC8506252" target="_blank" rel="noopener">15.8 萬名跑者資料</a></li>
         <li>實力換算：Riegel 公式從半馬推全馬常偏樂觀，App 用較保守的指數 1.08。<a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC5000509" target="_blank" rel="noopener">研究</a></li>
-        <li>輕鬆跑：以心率控制（預設 180 − 年齡），能完整說話的強度。</li>
+        <li>輕鬆跑與 LSD：用手錶的 Zone 2 心率（Garmin 預設為最大心率 60–70%）。Zone 2 沒有統一定義，各種公式個人差異大，以能完整說話為準。<a href="https://pubmed.ncbi.nlm.nih.gov/40225831/" target="_blank" rel="noopener">研究</a></li>
+        <li>賽後恢復：全馬後 1–3 週只做短時間 Zone 2，會痛就改走。</li>
       </ul>
     </div>
     <p class="note-text">課表依固定規則產生，每週可由 AI 審視後調整，僅供參考。身體不適或疼痛時請以休息與就醫為優先。所有資料只存在這支手機上。</p>

@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.0.2';
+const VERSION = '1.1.0';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -10,8 +10,8 @@ const TYPES = {
   mp: '馬拉松配速跑', lsd: 'LSD 長距離', test: '半馬檢驗', race: '比賽日',
 };
 const SHORT = { rest: '', easy: '輕鬆', tempo: '節奏', interval: '間歇', mp: '配速', lsd: 'LSD', test: '檢驗', race: '比賽' };   // 週格子用的短名稱
-const PHASES = { base: '有氧基礎期', build: '強化期', spec: '專項期', peak: '巔峰期', taper: '減量期' };
-const PHASE_ORDER = ['base', 'build', 'spec', 'peak', 'taper'];
+const PHASES = { recov: '賽後恢復期', base: '有氧基礎期', build: '強化期', spec: '專項期', peak: '巔峰期', taper: '減量期' };
+const PHASE_ORDER = ['recov', 'base', 'build', 'spec', 'peak', 'taper'];
 const MAX_RUN_KM = 45;
 
 // ---------- 日期工具（一律用本地時間的 YYYY-MM-DD） ----------
@@ -42,11 +42,11 @@ const r1 = (x) => Math.round(x * 10) / 10;
 // ---------- 資料 ----------
 function blank() {
   return {
-    ver: 1,
+    ver: 2,
     set: {
-      start: '2026-12-14', race: '2027-12-01', goal: '4:00:00', startKm: 25,
+      start: '2026-12-09', race: '2027-12-01', goal: '4:00:00', startKm: 25, recovWeeks: 2,
       recentDist: 42.195, recentTime: '', recentDate: '',
-      age: '', height: '', weight: '', hr: '', limits: '',
+      age: '', height: '', weight: '', hr: '', z2Lo: '', z2Hi: '', limits: '',
     },
     acts: [],        // Garmin 匯入的跑步：{ id, date, km, sec, hr, maxHr, title, kind }
     over: {},        // AI 調整後的週課表：{ 週一日期: { days: [7], note, at } }
@@ -60,8 +60,11 @@ function load() {
     const d = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (!d || typeof d !== 'object') return blank();
     const b = blank();
+    const set = { ...b.set, ...(d.set || {}) };
+    // v1.1.0：使用者決定 12/09 開始並先做 2 週賽後恢復；舊版預設的開始日 12/14 一併改掉
+    if ((d.ver || 1) < 2) { if (set.start === '2026-12-14') set.start = b.set.start; if (d.set && d.set.recovWeeks == null) set.recovWeeks = b.set.recovWeeks; }
     return {
-      ...b, ...d, set: { ...b.set, ...(d.set || {}) },
+      ...b, ...d, ver: 2, set,
       acts: Array.isArray(d.acts) ? d.acts : [], over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [],
     };
   } catch (e) { return blank(); }
@@ -77,10 +80,21 @@ function predictMarathon(dist, sec) {
 }
 function hrCap() {
   const s = data.set;
+  if (+s.z2Hi) return +s.z2Hi;
   if (+s.hr) return +s.hr;
   if (+s.age) return 180 - +s.age;
   return 140;
 }
+// 輕鬆跑的心率說明：有填手錶的 Zone 2 就用區間，沒填用上限
+function zoneTxt() {
+  const lo = +data.set.z2Lo, hi = +data.set.z2Hi;
+  if (lo && hi) return `Zone 2（心率 ${lo}–${hi}）`;
+  return `Zone 2（心率 ${hrCap()} 以下）`;
+}
+// 顯示份量：以時間計的課表顯示分鐘，其他顯示公里
+const amt = (d) => (d.min ? `${d.min} 分` : `${r1(d.km)} km`);
+const amtLong = (d) => (d.min ? `${d.min} 分鐘（約 ${r1(d.km)} km）` : `${r1(d.km)} km`);
+
 function paces(dateKey) {
   const s = data.set;
   const goalMP = (parseTime(s.goal) || 4 * 3600) / 42.195;
@@ -97,12 +111,14 @@ function paces(dateKey) {
 }
 
 // ---------- 年度課表產生 ----------
-function phaseAlloc(n) {
+function phaseAlloc(n, recov) {
   const a = { taper: Math.min(3, n) };
   let rem = n - a.taper;
+  a.recov = Math.max(0, Math.min(recov, rem - 4));
   const want = [['peak', 6], ['spec', 15], ['build', 13]];
   const need = want.reduce((x, w) => x + w[1], 0);
   const k = rem - 4 < need ? Math.max(0, rem - 4) / need : 1;   // 時間不夠時等比縮短，基礎期至少保留 4 週
+  rem -= a.recov;
   for (const [id, len] of want) { a[id] = Math.min(rem, Math.round(len * k)); rem -= a[id]; }
   a.base = rem;
   return a;
@@ -114,7 +130,7 @@ function buildPlan() {
   const w0 = mondayOf(s.start), wr = mondayOf(s.race);
   const n = diffDays(w0, wr) / 7 + 1;
   if (n < 1 || n > 120) return [];
-  const alloc = phaseAlloc(n);
+  const alloc = phaseAlloc(n, Math.min(4, Math.max(0, Math.round(+s.recovWeeks || 0))));
   const startKm = Math.min(80, Math.max(10, +s.startKm || 25));
   const targets = { base: [startKm, Math.max(startKm, 40)], build: [40, 50], spec: [50, 60], peak: [60, 64] };
   const share = { base: .46, build: .46, spec: .48, peak: .5, taper: .42 };
@@ -125,15 +141,17 @@ function buildPlan() {
       const start = addDays(w0, i * 7);
       const len = alloc[ph];
       let km, recovery = false;
-      if (ph === 'taper') {
+      if (ph === 'recov') {
+        km = 0;                                          // 以分鐘排，週跑量最後由每天加總
+      } else if (ph === 'taper') {
         km = (peakKm || 60) * [.75, .6, .45][j + (3 - len)];
       } else {
         const [a, b] = targets[ph];
         km = len > 1 ? a + (b - a) * j / (len - 1) : b;
         km = Math.min(km, prevKm * 1.1 + 1);           // 週增幅約 10% 內
-        if (i % 4 === 3) { recovery = true; }
+        if ((i - alloc.recov) % 4 === 3) { recovery = true; }   // 從基礎期起算，每 4 週一次恢復週
       }
-      if (!recovery && ph !== 'taper') prevKm = km;
+      if (!recovery && ph !== 'taper' && ph !== 'recov') prevKm = km;
       if (ph === 'peak' && !recovery) peakKm = Math.max(peakKm, km);
       if (recovery) km *= .75;
       weeks.push({ n: i + 1, start, phase: ph, pj: j, plen: len, km, recovery });
@@ -147,6 +165,8 @@ function buildPlan() {
     lsdHist.push(lsd);
   }
   raceWeekFix(weeks);
+  // 開始日之前的日子一律休息
+  if (weeks[0]) for (let d = 0; d < dayIdx(s.start); d++) weeks[0].days[d] = { type: 'rest', km: 0 };
   for (const w of weeks) w.planKm = w.days.reduce((x, d) => x + (d.km || 0), 0);
   return weeks;
 }
@@ -160,10 +180,22 @@ function raceWeekFix(weeks) {
   put(race, { type: 'race', km: 42.2 });
 }
 
+// 賽後恢復：Zone 2 短跑、以分鐘計，隔天跑；第一週從開始日起算，之前的日子休息
+const RECOV_MIN = [[20, 25, 30], [30, 35, 40], [35, 40, 35, 45], [40, 45, 40, 50]];
+function recovDays(w, days) {
+  const s = data.set;
+  const si = w.pj === 0 ? Math.max(0, diffDays(w.start, s.start)) : 0;
+  const runDays = w.pj === 0 ? [si, si + 2, si + 4].filter((d) => d <= 6) : w.pj === 1 ? [1, 3, 6] : [1, 3, 5, 6];
+  const mins = RECOV_MIN[Math.min(w.pj, RECOV_MIN.length - 1)];
+  runDays.forEach((d, k) => { const min = mins[Math.min(k, mins.length - 1)]; days[d] = { type: 'easy', km: r1(min / 8), min, recov: true }; });
+  return days;
+}
+
 function weekDays(w, weeks, lsdHist, shr) {
   const days = Array.from({ length: 7 }, () => ({ type: 'rest', km: 0 }));
   if (w.n === weeks.length) return days;                // 比賽週：由 raceWeekFix() 排
-  const runs = w.phase === 'base' && w.n <= 4 ? [1, 3, 6] : [1, 3, 5, 6];   // 二、四、(六)、日（晚上跑）
+  if (w.phase === 'recov') return recovDays(w, days);
+  const runs = w.phase === 'base' && w.pj < 4 ? [1, 3, 6] : [1, 3, 5, 6];   // 二、四、(六)、日（晚上跑）
   const prevMax = Math.max(10, ...lsdHist.slice(-4));
   let lsd = Math.min(32, Math.round(w.km * shr));
   lsd = Math.min(lsd, Math.round(prevMax * 1.1));        // 單次最長不超過近期最長 110%
@@ -172,7 +204,7 @@ function weekDays(w, weeks, lsdHist, shr) {
   let q = { type: 'easy', km: 0 };
   const t = w.pj / Math.max(1, w.plen - 1);
   if (!w.recovery) {
-    if (w.phase === 'base' && w.n > 4) q = { type: 'easy', km: 0, strides: true };
+    if (w.phase === 'base' && w.pj >= 4) q = { type: 'easy', km: 0, strides: true };
     if (w.phase === 'build') q = w.pj % 2 === 0 ? { type: 'tempo', km: 0, tMin: Math.round(20 + 10 * t) } : { type: 'interval', km: 0, reps: Math.round(6 + 2 * t) };
     if (w.phase === 'spec') q = { type: 'mp', km: 0, mpKm: Math.round(6 + 6 * t) };
     if (w.phase === 'peak') q = w.pj % 2 === 0 ? { type: 'mp', km: 0, mpKm: 12 } : { type: 'interval', km: 0, reps: 8 };
@@ -206,15 +238,16 @@ const kmOfDays = (days) => days.reduce((x, d) => x + (+d.km || 0), 0);
 
 function describe(d, dateKey) {
   const P = paces(dateKey);
-  const hr = hrCap();
+  const z = zoneTxt();
   if (d.desc) return d.desc;
+  if (d.recov) return `${z} 慢跑 ${d.min} 分鐘。腿還會痛就改成快走，刺痛或腫脹就停下來休息。`;
   switch (d.type) {
     case 'rest': return '完全休息或伸展、滾筒放鬆。白天若重訓，避免練腿到力竭。';
-    case 'easy': return `心率 ${hr} 以下，能完整說話的速度${d.strides ? '；結束後加 4–6 趟 100 m 加速跑' : ''}。`;
+    case 'easy': return `${z}，能完整說話的速度；心率超過就放慢或改走${d.strides ? '。結束後加 4–6 趟 100 m 加速跑' : ''}。`;
     case 'tempo': return `暖身 2 km → 節奏跑 ${d.tMin || 20} 分（約 ${fmtPace(P.tempo)}/km，有點喘但能說短句）→ 緩和 2 km。前一天不練腿。`;
     case 'interval': return `暖身 2 km → ${d.reps || 6} × 800 m（約 ${fmtPace(P.interval)}/km），每趟間慢跑 2 分 → 緩和 2 km。前一天不練腿。`;
     case 'mp': return `暖身 2 km → 馬拉松配速 ${d.mpKm || 6} km（${fmtPace(P.mp)}/km）→ 緩和 2 km。照比賽日練習補給。`;
-    case 'lsd': return `心率 ${hr} 以下慢慢跑，${d.km >= 20 ? '每 5–6 km 補一次能量膠與水，' : ''}前一天不練腿。`;
+    case 'lsd': return `${z} 慢慢跑，${d.km >= 20 ? '每 5–6 km 補一次能量膠與水，' : ''}前一天不練腿。`;
     case 'test': return `半馬全力檢驗：前 5 km 保守，之後穩定。成績填到「設定 → 目前實力」，課表配速會自動更新。`;
     case 'race': return `前 5 km 用 ${fmtPace(P.goalMP + 10)}/km 起跑，不要衝；每 5–6 km 補給一次。加油！`;
     default: return '';
@@ -355,7 +388,7 @@ function reviewWeeks() {
   return { rv, next: addDays(rv, 7) };
 }
 function dayLine(d, k) {
-  const base = `${TYPES[d.type] || d.type}${d.km ? ` ${r1(d.km)} km` : ''}`;
+  const base = `${TYPES[d.type] || d.type}${d.km ? ` ${amtLong(d)}` : ''}`;
   return d.type === 'rest' ? base : `${base}（${describe(d, k).replace(/。$/, '')}）`;
 }
 function buildPrompt(rv, next, feel) {
@@ -368,7 +401,7 @@ function buildPrompt(rv, next, feel) {
   if (prof) lines.push(`- ${prof}`);
   lines.push(`- 目標：${s.race} 的全程馬拉松，挑戰 ${s.goal}（${fmtPace(P.goalMP)}/km）`);
   if (P.pred) lines.push(`- 最近成績：${s.recentDate} ${({ '42.195': '全馬', '21.0975': '半馬', '10': '10K' })[String(+s.recentDist)] || s.recentDist + ' km'} ${s.recentTime}（估計全馬實力 ${fmtTime(P.pred)}）`);
-  lines.push(`- 輕鬆跑心率上限：${hrCap()}`);
+  lines.push(`- 輕鬆跑與 LSD 用 ${zoneTxt()}${+s.z2Lo && +s.z2Hi ? '，數字來自 Garmin 手錶設定' : ''}`);
   if (s.limits) lines.push(`- 限制：${s.limits}`);
   lines.push('');
   if (w) lines.push('## 目前階段', `第 ${w.n} 週／共 ${PLAN.length} 週，${PHASES[w.phase]}${w.recovery ? '（恢復週）' : ''}，距比賽 ${diffDays(rv, s.race)} 天`, '');
@@ -396,7 +429,7 @@ function buildPrompt(rv, next, feel) {
     '```json',
     `{"week":"${next}","days":[{"type":"rest","km":0},{"type":"easy","km":8,"desc":"心率 ${hrCap()} 以下"},{"type":"rest","km":0},{"type":"easy","km":8},{"type":"rest","km":0},{"type":"easy","km":6},{"type":"lsd","km":16}],"note":"給我的一句提醒"}`,
     '```',
-    `type 只能用：${Object.keys(TYPES).join(' ')}。desc 可省略（App 會自動產生說明）。`,
+    `type 只能用：${Object.keys(TYPES).join(' ')}。desc 可省略（App 會自動產生說明）。以時間計的課可加 "min"（分鐘），km 填估計距離。`,
     '規則：週跑量比本週實際增加不超過 10%；單次最長不超過近 30 天最長一次的 110%；若有疼痛、睡眠差或心率偏高，優先減量；不需調整就照原訂課表回傳。');
   return lines.join('\n');
 }
@@ -418,6 +451,11 @@ function parseReply(text) {
     const km = type === 'rest' ? 0 : +d.km;
     if (!Number.isFinite(km) || km < 0 || km > MAX_RUN_KM) return { error: `週${DAYN[i]}的距離「${d.km}」不合理（0–${MAX_RUN_KM} km）。` };
     const o = { type, km: r1(km) };
+    if (d.min != null && type !== 'rest') {
+      const min = Math.round(+d.min);
+      if (!Number.isFinite(min) || min < 5 || min > 300) return { error: `週${DAYN[i]}的時間「${d.min}」不合理（5–300 分）。` };
+      o.min = min;
+    }
     if (d.desc) o.desc = String(d.desc).slice(0, 200);
     days.push(o);
   }
@@ -465,7 +503,7 @@ function renderWeek() {
     const k = addDays(viewWeek, i);
     const a = actsOn(k);
     const cls = ['day', a.length ? 'done' : (k < t && d.type !== 'rest' ? 'miss' : ''), k === selDay ? 'sel' : '', k === t ? 'today-d' : ''].join(' ');
-    return `<button class="${cls}" data-k="${k}"><div class="dn">${DAYN[i]}</div><div class="dk t-${d.type}">${d.type === 'rest' ? '休' : r1(d.km)}</div><div class="dt">${SHORT[d.type]}</div><i class="dot"></i></button>`;
+    return `<button class="${cls}" data-k="${k}"><div class="dn">${DAYN[i]}</div><div class="dk t-${d.type}">${d.type === 'rest' ? '休' : d.min ? `${d.min}′` : r1(d.km)}</div><div class="dt">${SHORT[d.type]}</div><i class="dot"></i></button>`;
   }).join('');
   const o = w && data.over[w.start];
   $('#weekNote').hidden = !o;
@@ -481,7 +519,7 @@ function renderDay(d, k) {
   card.className = `today${d.type === 'rest' ? ' rest' : ''}`;
   const doneTxt = a.length ? `<div class="d-done">已完成：${a.map((x) => `<div class="act">${x.manual ? '<span class="tag">手動</span>' : ''}${r1(x.km)} km${x.sec ? ` · ${fmtTime(x.sec)} · ${fmtPace(x.sec / x.km)}/km` : ''}${x.hr ? ` · 心率 ${x.hr}` : ''}<button class="del" data-del="${esc(x.id)}" aria-label="刪除這筆紀錄">×</button></div>`).join('')}</div>` : '';
   card.innerHTML = `<div class="d-when">${when} · ${md(k)}</div>
-    <div class="d-title">${TYPES[d.type] || d.type}${d.type === 'rest' ? '' : ` ${r1(d.km)} km`}</div>
+    <div class="d-title">${TYPES[d.type] || d.type}${d.type === 'rest' ? '' : ` ${amt(d)}`}</div>
     <div class="d-desc">${esc(describe(d, k))}</div>${doneTxt}`;
 }
 
@@ -506,7 +544,7 @@ function renderYear() {
     html += `<div class="wk${w.start === cur ? ' cur' : ''}" id="wk-${w.start}"><button class="wk-row" data-w="${w.start}">
       <span class="wk-n">第${w.n}週</span><span class="wk-d">${md(w.start)}–${md(addDays(w.start, 6))}${tags}</span>
       <span class="wk-km">${w.start <= cur && done ? `${r1(done)}<small> / </small>` : ''}${r1(kmOfDays(days))}<small> km</small></span></button>
-      <div class="wk-days" hidden>${days.map((d, i) => `<div><span class="w">${DAYN[i]}</span><span class="t-${d.type}">${TYPES[d.type]}${d.type === 'rest' ? '' : ` ${r1(d.km)} km`}</span></div>`).join('')}
+      <div class="wk-days" hidden>${days.map((d, i) => `<div><span class="w">${DAYN[i]}</span><span class="t-${d.type}">${TYPES[d.type]}${d.type === 'rest' ? '' : ` ${amt(d)}`}</span></div>`).join('')}
       ${data.over[w.start] ? `<p class="hint">AI：${esc(data.over[w.start].note || '')} <button class="text-btn" data-undo="${w.start}">還原原課表</button></p>` : ''}</div></div>`;
   }
   $('#yearList').innerHTML = html;
@@ -516,9 +554,10 @@ function renderSet() {
   const s = data.set;
   $('#sRace').value = s.race; $('#sGoal').value = s.goal; $('#sStart').value = s.start; $('#sStartKm').value = s.startKm;
   $('#sRecentDist').value = String(+s.recentDist); $('#sRecentTime').value = s.recentTime; $('#sRecentDate').value = s.recentDate;
-  $('#sAge').value = s.age; $('#sHeight').value = s.height; $('#sWeight').value = s.weight; $('#sHr').value = s.hr; $('#sLimits').value = s.limits;
+  $('#sAge').value = s.age; $('#sHeight').value = s.height; $('#sWeight').value = s.weight; $('#sZ2Lo').value = s.z2Lo; $('#sZ2Hi').value = s.z2Hi; $('#sLimits').value = s.limits;
+  $('#sRecov').value = String(s.recovWeeks);
   const P = paces(todayKey());
-  $('#paceInfo').textContent = `估計全馬 ${P.pred ? fmtTime(P.pred) : '—'}（${fmtPace(P.curMP)}/km）→ 目標 ${fmtPace(P.goalMP)}/km。配速跑會從目前實力逐週過渡到目標；檢驗後更新成績即可。輕鬆跑心率上限：${hrCap()}`;
+  $('#paceInfo').textContent = `估計全馬 ${P.pred ? fmtTime(P.pred) : '—'}（${fmtPace(P.curMP)}/km）→ 目標 ${fmtPace(P.goalMP)}/km。配速跑會從目前實力逐週過渡到目標；檢驗後更新成績即可。輕鬆跑與 LSD：${zoneTxt()}${+s.z2Lo && +s.z2Hi ? '' : '（請填手錶的 Zone 2 數字）'}`;
   $('#dataInfo').textContent = `已匯入 ${data.acts.length} 筆跑步，${Object.keys(data.over).length} 週經 AI 調整。`;
   $('#verLine').textContent = `跑步計畫 v${VERSION}`;
 }
@@ -604,7 +643,7 @@ function bind() {
     parsed = r;
     const wn = weekOf(next);
     const old = wn ? daysOf(wn) : Array.from({ length: 7 }, () => ({ type: 'rest', km: 0 }));
-    const fmt = (d) => `${TYPES[d.type]}${d.type === 'rest' ? '' : ` ${r1(d.km)}`}`;
+    const fmt = (d) => `${TYPES[d.type]}${d.type === 'rest' ? '' : ` ${d.min ? `${d.min} 分` : r1(d.km)}`}`;
     const warn = checkPlan(r.days, rv, next);
     box.innerHTML = `${r.week && r.week !== next ? `<p class="warn">回覆的週次是 ${esc(r.week)}，將套用到 ${next} 這週。</p>` : ''}
       <table class="cmp">${r.days.map((d, i) => `<tr><td>${DAYN[i]}</td><td>${fmt(old[i])}</td><td class="${fmt(old[i]) !== fmt(d) ? 'chg' : ''}">→ ${fmt(d)}</td></tr>`).join('')}
@@ -630,13 +669,18 @@ function bind() {
   });
 
   // 設定
-  const fields = { sRace: 'race', sGoal: 'goal', sStart: 'start', sStartKm: 'startKm', sRecentDist: 'recentDist', sRecentTime: 'recentTime', sRecentDate: 'recentDate', sAge: 'age', sHeight: 'height', sWeight: 'weight', sHr: 'hr', sLimits: 'limits' };
+  const fields = { sRace: 'race', sGoal: 'goal', sStart: 'start', sStartKm: 'startKm', sRecentDist: 'recentDist', sRecentTime: 'recentTime', sRecentDate: 'recentDate', sAge: 'age', sHeight: 'height', sWeight: 'weight', sZ2Lo: 'z2Lo', sZ2Hi: 'z2Hi', sRecov: 'recovWeeks', sLimits: 'limits' };
   for (const [id, k] of Object.entries(fields)) {
     $(`#${id}`).addEventListener('change', (e) => {
       const v = e.target.value.trim();
       if ((k === 'goal' || k === 'recentTime') && v && !parseTime(v)) { toast('時間格式例如 4:00:00'); renderSet(); return; }
       if ((k === 'race' || k === 'start' || k === 'recentDate') && v && !isKey(v)) { renderSet(); return; }
-      data.set[k] = k === 'recentDist' ? +v : v;
+      if ((k === 'z2Lo' || k === 'z2Hi') && v && !(+v >= 80 && +v <= 200)) { toast('心率請填 80–200'); renderSet(); return; }
+      data.set[k] = k === 'recentDist' || k === 'recovWeeks' ? +v : v;
+      if (k === 'z2Lo' || k === 'z2Hi') {
+        const lo = +data.set.z2Lo, hi = +data.set.z2Hi;
+        if (lo && hi && lo >= hi) toast('Zone 2 下限要小於上限');
+      }
       save(); renderAll(); toast('已儲存');
     });
   }
