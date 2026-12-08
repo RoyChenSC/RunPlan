@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -316,6 +316,8 @@ function decodeFile(buf) {
 }
 
 // ---------- AI 審視 ----------
+// 調整的週是「本週」（週一～週四審視上週時）還是「下週」
+const tgtName = (k) => (k === mondayOf(todayKey()) ? '本週' : '下週');
 function reviewWeeks() {
   // 週五～週日審視「本週」，週一～週四審視「上週」；調整的是下一週
   const t = todayKey();
@@ -523,7 +525,7 @@ function bind() {
   let rv, next;
   $('#btnReview').addEventListener('click', () => {
     ({ rv, next } = reviewWeeks());
-    $('#rvRange').textContent = `審視：${md(rv)}–${md(addDays(rv, 6))}　→　調整下週：${md(next)}–${md(addDays(next, 6))}`;
+    $('#rvRange').textContent = `審視：${md(rv)}–${md(addDays(rv, 6))}　→　調整${tgtName(next)}：${md(next)}–${md(addDays(next, 6))}`;
     $('#rvFeel').value = data.feel[rv] || '';
     $('#rvReply').value = ''; $('#rvPreview').innerHTML = '';
     $('#rvPrompt').textContent = buildPrompt(rv, next, $('#rvFeel').value);
@@ -552,13 +554,14 @@ function bind() {
       <table class="cmp">${r.days.map((d, i) => `<tr><td>${DAYN[i]}</td><td>${fmt(old[i])}</td><td class="${fmt(old[i]) !== fmt(d) ? 'chg' : ''}">→ ${fmt(d)}</td></tr>`).join('')}
       <tr><td></td><td>${r1(kmOfDays(old))} km</td><td class="chg">→ ${r1(kmOfDays(r.days))} km</td></tr></table>
       ${r.note ? `<p class="hint">AI：${esc(r.note)}</p>` : ''}${warn.map((x) => `<p class="warn">⚠ ${esc(x)}</p>`).join('')}
-      <button class="big-btn primary" id="rvApply">套用到下週</button>`;
+      <button class="big-btn primary" id="rvApply">套用到${tgtName(next)}</button>`;
     $('#rvApply').addEventListener('click', () => {
       if (!parsed) return;
       data.over[next] = { days: parsed.days, note: parsed.note, at: todayKey() };
       data.reviews.push({ week: rv, at: todayKey(), note: parsed.note });
       save(); $('#reviewSheet').hidden = true; document.body.style.overflow = '';
-      viewWeek = next; selDay = next; renderAll(); toast('下週課表已更新');
+      const t = todayKey();
+      viewWeek = next; selDay = mondayOf(t) === next ? t : next; renderAll(); toast(`${tgtName(next)}課表已更新`);
     });
   });
 
