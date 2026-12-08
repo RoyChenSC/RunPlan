@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>跑步計畫</title>
+<meta name="description" content="一年馬拉松訓練計畫：Garmin 匯入、每週 AI 審視調整課表">
+<meta name="theme-color" content="#FFF4EC">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="跑步計畫">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icons/favicon-64.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main>
+  <!-- 本週 -->
+  <section id="view-week" class="view active">
+    <header class="week-head">
+      <button class="icon-btn" id="prevWeek" aria-label="上一週"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <div class="week-title">
+        <div id="weekLabel" class="week-label"></div>
+        <div id="weekSub" class="week-sub"></div>
+      </div>
+      <button class="icon-btn" id="nextWeek" aria-label="下一週"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    </header>
+
+    <div class="today" id="dayCard"></div>
+
+    <div class="card">
+      <div class="row-between"><span class="card-title">本週跑量</span><span class="kmtxt" id="kmText"></span></div>
+      <div class="bar"><i id="kmBar"></i></div>
+      <div class="days" id="days"></div>
+      <p class="hint" id="weekNote" hidden></p>
+    </div>
+
+    <button class="big-btn" id="btnImport">
+      <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>匯入 Garmin CSV
+    </button>
+    <button class="big-btn primary" id="btnReview">
+      <svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.8L12 15.5l-1.8-4.7L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>本週 AI 審視
+    </button>
+    <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
+    <p class="hint center" id="importInfo"></p>
+  </section>
+
+  <!-- 全年 -->
+  <section id="view-year" class="view">
+    <h1 class="page-title">全年計畫</h1>
+    <div class="card" id="yearSummary"></div>
+    <div id="yearList"></div>
+  </section>
+
+  <!-- 設定 -->
+  <section id="view-set" class="view">
+    <h1 class="page-title">設定</h1>
+    <div class="card">
+      <div class="card-title">目標</div>
+      <label class="kv"><span>比賽日期</span><input type="date" id="sRace"></label>
+      <label class="kv"><span>目標時間</span><input type="text" id="sGoal" inputmode="numeric" placeholder="4:00:00"></label>
+      <label class="kv"><span>計畫開始日</span><input type="date" id="sStart"></label>
+      <label class="kv"><span>起始週跑量</span><span><input type="number" id="sStartKm" min="10" max="80" step="1"> km</span></label>
+    </div>
+    <div class="card">
+      <div class="card-title">目前實力（最近一場比賽或檢驗）</div>
+      <label class="kv"><span>距離</span>
+        <select id="sRecentDist"><option value="42.195">全馬</option><option value="21.0975">半馬</option><option value="10">10K</option></select></label>
+      <label class="kv"><span>成績</span><input type="text" id="sRecentTime" inputmode="numeric" placeholder="5:32:15"></label>
+      <label class="kv"><span>日期</span><input type="date" id="sRecentDate"></label>
+      <p class="hint" id="paceInfo"></p>
+    </div>
+    <div class="card">
+      <div class="card-title">個人資料（只存在這支手機，給 AI 審視參考）</div>
+      <label class="kv"><span>年齡</span><input type="number" id="sAge" min="10" max="90"></label>
+      <label class="kv"><span>身高 cm</span><input type="number" id="sHeight" min="100" max="230"></label>
+      <label class="kv"><span>體重 kg</span><input type="number" id="sWeight" min="30" max="200" step="0.1"></label>
+      <label class="kv"><span>輕鬆跑心率上限</span><input type="number" id="sHr" min="100" max="190" placeholder="180 − 年齡"></label>
+      <label class="kv col"><span>其他限制（例如：白天重訓、只能晚上跑）</span><textarea id="sLimits" rows="2"></textarea></label>
+    </div>
+    <div class="card">
+      <div class="card-title">資料</div>
+      <div class="btn-row">
+        <button class="text-btn" id="btnExport">匯出備份</button>
+        <button class="text-btn" id="btnRestore">匯入備份</button>
+        <button class="text-btn danger" id="btnClear">清除所有資料</button>
+      </div>
+      <input type="file" id="jsonFile" accept=".json,application/json" hidden>
+      <p class="hint" id="dataInfo"></p>
+    </div>
+    <div class="card">
+      <div class="card-title">訓練原則與出處</div>
+      <ul class="refs">
+        <li>週期：有氧基礎 → 強化 → 專項 → 巔峰 → 減量，每 4 週一次恢復週（跑量 ×0.75）。</li>
+        <li>加量：週跑量每週增幅控制在 10% 內；單次最長距離不超過近 30 天最長一次的 110%（大型 Garmin 研究顯示單次暴增比週增幅更危險）。<a href="https://blogs.bmj.com/bjsm/?p=11751" target="_blank" rel="noopener">BJSM</a></li>
+        <li>減量：賽前 3 週，跑量減 40–60%，保留配速課。<a href="https://pubmed.ncbi.nlm.nih.gov/37163550/" target="_blank" rel="noopener">2023 統合分析</a>、<a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC8506252" target="_blank" rel="noopener">15.8 萬名跑者資料</a></li>
+        <li>實力換算：Riegel 公式從半馬推全馬常偏樂觀，App 用較保守的指數 1.08。<a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC5000509" target="_blank" rel="noopener">研究</a></li>
+        <li>輕鬆跑：以心率控制（預設 180 − 年齡），能完整說話的強度。</li>
+      </ul>
+    </div>
+    <p class="note-text">課表依固定規則產生，每週可由 AI 審視後調整，僅供參考。身體不適或疼痛時請以休息與就醫為優先。所有資料只存在這支手機上。</p>
+    <div class="ver-row">
+      <p class="note-text" id="verLine"></p>
+      <img src="icons/dev-card.png" class="dev-card" alt="開發者 Roy Chen" width="64" height="64">
+    </div>
+  </section>
+</main>
+
+<!-- AI 審視（全螢幕面板） -->
+<div class="sheet" id="reviewSheet" hidden>
+  <div class="sheet-body">
+    <header class="sheet-head">
+      <button class="text-btn" id="rvClose">關閉</button>
+      <b>本週 AI 審視</b>
+      <span style="width:40px"></span>
+    </header>
+    <p class="hint" id="rvRange"></p>
+    <div class="card">
+      <div class="card-title">步驟 1：這週的感受（選填）</div>
+      <textarea id="rvFeel" rows="3" placeholder="例如：週四跑完右膝外側有點緊，睡眠 6 小時，體重 84.2"></textarea>
+    </div>
+    <div class="card">
+      <div class="card-title">步驟 2：複製給 Claude</div>
+      <button class="big-btn primary" id="rvCopy">
+        <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>複製審視內容
+      </button>
+      <p class="hint">複製後開啟 Claude App 或 claude.ai，新對話貼上送出。</p>
+      <details><summary class="hint">預覽內容</summary><pre id="rvPrompt"></pre></details>
+    </div>
+    <div class="card">
+      <div class="card-title">步驟 3：貼上 Claude 的回覆</div>
+      <textarea id="rvReply" rows="5" placeholder="把 Claude 整段回覆貼在這裡（需含 json 課表）"></textarea>
+      <button class="big-btn" id="rvParse">檢查回覆</button>
+      <div id="rvPreview"></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+<nav class="tabbar">
+  <button class="tab active" data-tab="week">
+    <svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>本週</button>
+  <button class="tab" data-tab="year">
+    <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>全年</button>
+  <button class="tab" data-tab="set">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>設定</button>
+</nav>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "跑步計畫",
+  "short_name": "跑步計畫",
+  "description": "一年馬拉松訓練計畫：Garmin 匯入、每週 AI 審視調整課表",
+  "lang": "zh-Hant",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FFF7F1",
+  "theme_color": "#FFF4EC",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
