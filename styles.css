@@ -190,3 +190,8 @@ details > textarea { margin-top: 8px; }
   .view.active { animation: none; }
   .bar i { transition: none; }
 }
+.today .d-mark { display: flex; gap: 8px; margin-top: 12px; }
+.today .d-mark button { flex: 1; min-height: 44px; border-radius: 12px; font-size: 15px; font-weight: 600; color: #fff; background: rgba(255, 255, 255, .22); }
+.today .d-mark button[data-mark="done"] { background: rgba(255, 255, 255, .92); color: var(--accent); }
+.today .d-mark button:active { opacity: .7; }
+.today .d-done .undo { color: #fff; margin-left: 8px; text-decoration: underline; }

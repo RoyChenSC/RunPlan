@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -55,6 +55,7 @@ function blank() {
     gone: [],        // 使用者刪除的 Garmin 紀錄 id（再次匯入 CSV 時不會加回來）
     body: {},        // 每週身體狀況：{ 週一日期: 0 正常／1 有點痠痛／2 疼痛 }
     rule: {},        // 每週規則檢查的處理：{ 被檢查週的週一: 'applied' | 'skipped' }
+    miss: {},        // 使用者按「沒跑」的日子：{ 日期: true }（列入上週檢查）
   };
 }
 function load() {
@@ -67,7 +68,7 @@ function load() {
     if ((d.ver || 1) < 2) { if (set.start === '2026-12-14') set.start = b.set.start; if (d.set && d.set.recovWeeks == null) set.recovWeeks = b.set.recovWeeks; }
     return {
       ...b, ...d, ver: 2, set,
-      acts: Array.isArray(d.acts) ? d.acts : [], over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {},
+      acts: Array.isArray(d.acts) ? d.acts : [], over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {}, miss: d.miss || {},
     };
   } catch (e) { return blank(); }
 }
@@ -379,6 +380,21 @@ function addManual(date, kmTxt, timeTxt, hrTxt) {
   return { date };
 }
 
+// 今天（或已過的日子）照課表完成：依當天課表距離記一筆；按「沒跑」記為未完成
+function markDay(k, done) {
+  const w = weekOf(mondayOf(k));
+  if (!w || k > todayKey()) return false;
+  const d = daysOf(w)[dayIdx(k)];
+  if (d.type === 'rest' || !(+d.km > 0)) return false;
+  delete data.miss[k];
+  if (done) data.acts.push({ id: `${k} plan-${Date.now()}`, date: k, km: +d.km, sec: null, hr: null, maxHr: null, title: '', kind: '照課表', manual: true, plan: true });
+  else data.miss[k] = true;
+  data.acts.sort((a, b) => (a.id < b.id ? -1 : 1));
+  save();
+  return true;
+}
+const missIn = (start) => Array.from({ length: 7 }, (_, i) => addDays(start, i)).filter((k) => data.miss[k] && !actsOn(k).length);
+
 // ---------- AI 審視 ----------
 // 調整的週是「本週」（週一～週四審視上週時）還是「下週」
 const tgtName = (k) => (k === mondayOf(todayKey()) ? '本週' : '下週');
@@ -419,6 +435,8 @@ function buildPrompt(rv, next, feel) {
   const acts = actsIn(rv);
   if (!acts.length) lines.push('| （本週沒有匯入的跑步紀錄） | | | | | |');
   acts.forEach((a) => lines.push(`| ${a.date}（${DAYN[dayIdx(a.date)]}）${a.manual ? '手動' : ''} | ${r1(a.km)} | ${a.sec ? fmtTime(a.sec) : '-'} | ${a.sec ? fmtPace(a.sec / a.km) : '-'} | ${a.hr || '-'} | ${a.maxHr || '-'} |`));
+  const ms = missIn(rv);
+  if (ms.length) lines.push('', `標記沒跑：${ms.map((k) => `${k}（${DAYN[dayIdx(k)]}）`).join('、')}`);
   if (w) { lines.push('', '## 本週原本的課表'); daysOf(w).forEach((d, i) => lines.push(`- 週${DAYN[i]}：${dayLine(d, addDays(rv, i))}`)); }
   lines.push('', '## 我這週的感受', `身體狀況：${BODY[+(data.body[rv] || 0)]}`, feel && feel.trim() ? feel.trim() : '（未填其他感受）', '');
   if (wn) {
@@ -495,7 +513,9 @@ function ruleCheck(rv, next) {
   const avgHr = easyHr.length ? Math.round(easyHr.reduce((x, y) => x + y, 0) / easyHr.length) : 0;
   const reasons = [];
   let cap = Infinity, noQ = false, deep = false;
-  if (P > 0 && !acts.length) reasons.push('上週沒有跑步紀錄。若有跑，請先匯入 CSV 或手動新增。');
+  const miss = missIn(rv);
+  if (P > 0 && !acts.length && !miss.length) reasons.push('上週沒有跑步紀錄。若有跑，請先匯入 CSV 或手動新增。');
+  if (miss.length) reasons.push(`上週有 ${miss.length} 天沒跑（${miss.map((k) => `週${DAYN[dayIdx(k)]}`).join('、')}）：已列入完成率計算。`);
   if (body === 2) {
     cap = Math.min(cap, 0.7 * (A > 0 ? Math.min(A, P) : P)); noQ = true; deep = true;
     reasons.push('有疼痛：本週跑量減 30%、取消品質課。疼痛持續或加劇請先就醫，不要忍痛跑。');
@@ -538,7 +558,7 @@ function ruleCheck(rv, next) {
   } else if (reasons.length) reasons.push('本週有比賽，不自動改課表；請用「AI 深入審視」或自行判斷。');
   const fmt = (d) => `${d.type}|${d.km}|${d.min || 0}`;
   const changed = days.some((d, i) => fmt(d) !== fmt(old[i]));
-  return { rv, next, P, A, c, body, avgHr, reasons, old, days, changed, deep };
+  return { rv, next, P, A, c, body, avgHr, miss, reasons, old, days, changed, deep };
 }
 function ruleNote(r) { return r.reasons.map((x) => x.split('：')[0]).join('；') || '依上週狀況調整'; }
 
@@ -613,12 +633,16 @@ function renderDay(d, k) {
   const t = todayKey();
   const when = k === t ? '今天' : k === addDays(t, 1) ? '明天' : k === addDays(t, -1) ? '昨天' : `週${DAYN[dayIdx(k)]}`;
   const a = actsOn(k);
+  const canMark = !a.length && k <= t && d.type !== 'rest' && +d.km > 0 && !!weekOf(mondayOf(k));
+  const markTxt = !canMark ? '' : data.miss[k]
+    ? '<div class="d-done">已記錄：沒跑（會列入上週檢查）<button class="text-btn undo" data-mark="undo">取消</button></div>'
+    : '<div class="d-mark"><button data-mark="done">✓ 完成課表</button><button data-mark="miss">沒跑</button></div>';
   const card = $('#dayCard');
   card.className = `today${d.type === 'rest' ? ' rest' : ''}`;
-  const doneTxt = a.length ? `<div class="d-done">已完成：${a.map((x) => `<div class="act">${x.manual ? '<span class="tag">手動</span>' : ''}${r1(x.km)} km${x.sec ? ` · ${fmtTime(x.sec)} · ${fmtPace(x.sec / x.km)}/km` : ''}${x.hr ? ` · 心率 ${x.hr}` : ''}<button class="del" data-del="${esc(x.id)}" aria-label="刪除這筆紀錄">×</button></div>`).join('')}</div>` : '';
+  const doneTxt = a.length ? `<div class="d-done">已完成：${a.map((x) => `<div class="act">${x.manual ? `<span class="tag">${x.plan ? '照課表' : '手動'}</span>` : ''}${r1(x.km)} km${x.sec ? ` · ${fmtTime(x.sec)} · ${fmtPace(x.sec / x.km)}/km` : ''}${x.hr ? ` · 心率 ${x.hr}` : ''}<button class="del" data-del="${esc(x.id)}" aria-label="刪除這筆紀錄">×</button></div>`).join('')}</div>` : '';
   card.innerHTML = `<div class="d-when">${when} · ${md(k)}</div>
     <div class="d-title">${TYPES[d.type] || d.type}${d.type === 'rest' ? '' : ` ${amt(d)}`}</div>
-    <div class="d-desc">${esc(describe(d, k))}</div>${doneTxt}`;
+    <div class="d-desc">${esc(describe(d, k))}</div>${doneTxt}${markTxt}`;
 }
 
 function renderYear() {
@@ -717,6 +741,14 @@ function bind() {
     viewWeek = mondayOf(r.date); selDay = r.date; renderAll(); toast('已新增跑步紀錄');
   });
   $('#dayCard').addEventListener('click', (e) => {
+    const m = e.target.closest('[data-mark]');
+    if (m) {
+      const v = m.dataset.mark;
+      if (v === 'undo') { delete data.miss[selDay]; save(); }
+      else if (!markDay(selDay, v === 'done')) return;
+      renderAll(); toast(v === 'done' ? '已記錄完成，匯入 Garmin 後會換成實際數據' : v === 'miss' ? '已記錄沒跑，週一的上週檢查會納入' : '已取消');
+      return;
+    }
     const b = e.target.closest('[data-del]');
     if (!b || !confirm('刪除這筆跑步紀錄？')) return;
     const a = data.acts.find((x) => x.id === b.dataset.del);
