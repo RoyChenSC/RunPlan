@@ -104,7 +104,7 @@ main {
 .day.miss .dot { background: var(--line); }
 .day.sel { border-color: var(--accent); }
 .day.today-d .dn { color: var(--accent); font-weight: 700; }
-.t-easy { color: var(--t-easy); } .t-tempo, .t-interval { color: var(--t-quality); } .t-lsd { color: var(--t-lsd); }
+.t-easy { color: var(--t-easy); } .t-tempo, .t-interval, .t-fartlek, .t-z3 { color: var(--t-quality); } .t-lsd { color: var(--t-lsd); }
 .t-mp, .t-test { color: var(--t-mp); } .t-rest { color: var(--t-rest); } .t-race { color: var(--t-race); }
 
 /* ---------- 全年 ---------- */
