@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.9.3';
+const VERSION = '1.11.0';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -50,8 +50,10 @@ function blank() {
     },
     acts: [],        // Garmin 匯入的跑步：{ id, date, km, sec, hr, maxHr, title, kind }
     over: {},        // AI 調整後的週課表：{ 週一日期: { days: [7], note, at } }
+    edit: {},        // 使用者自行改的單日課表：{ 日期: { type, km, min…, user: 1 } }，蓋在原課表／AI 課表之上
     reviews: [],     // 審視紀錄：{ week, at, note }
     feel: {},        // 每週感受：{ 週一日期: 文字 }
+    tags: {},        // 每週感受標籤：{ 週一日期: ['腿痠', …] }
     gone: [],        // 使用者刪除的 Garmin 紀錄 id（再次匯入 CSV 時不會加回來）
     body: {},        // 每週身體狀況：{ 週一日期: 0 正常／1 有點痠痛／2 疼痛 }
     rule: {},        // 每週規則檢查的處理：{ 被檢查週的週一: 'applied' | 'skipped' }
@@ -60,6 +62,7 @@ function blank() {
     aiSkip: {},      // 週一 17:00「AI 分析時間」卡片按了「這週不用」：{ 被審視週的週一: true }
     rhr: {},         // Garmin 同步的每日靜止心率：{ 日期: 次/分 }
     sleep: {},       // Garmin 同步的每晚睡眠：{ 醒來日期: { s 總睡眠秒, d 深睡秒, r REM 秒 } }
+    zones: null,     // Garmin 手錶的心率區間：{ method, max, lthr, rest, floors[5], at }；同步時自動改寫設定的 Zone 2、Zone 3
   };
 }
 function load() {
@@ -72,7 +75,7 @@ function load() {
     if ((d.ver || 1) < 2) { if (set.start === '2026-12-14') set.start = b.set.start; if (d.set && d.set.recovWeeks == null) set.recovWeeks = b.set.recovWeeks; }
     return {
       ...b, ...d, ver: 3, set,
-      acts: Array.isArray(d.acts) ? d.acts.filter((a) => !a.plan) : [], /* v1.8.0：取消「完成課表」，舊的照課表紀錄移除，以 Garmin 為主 */ over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {}, miss: d.miss || {}, aiSkip: d.aiSkip || {}, rhr: (d.ver || 1) < 3 ? {} : d.rhr || {}, /* v1.9.2：舊的靜止心率沒過濾戴錶時數，清掉 */ sleep: d.sleep || {}, sync: { ...b.sync, ...(d.sync || {}) },
+      acts: Array.isArray(d.acts) ? d.acts.filter((a) => !a.plan) : [], /* v1.8.0：取消「完成課表」，舊的照課表紀錄移除，以 Garmin 為主 */ over: d.over || {}, edit: d.edit || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, tags: d.tags || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {}, miss: d.miss || {}, aiSkip: d.aiSkip || {}, rhr: (d.ver || 1) < 3 ? {} : d.rhr || {}, /* v1.9.2：舊的靜止心率沒過濾戴錶時數，清掉 */ sleep: d.sleep || {}, zones: d.zones || null, sync: { ...b.sync, ...(d.sync || {}) },
     };
   } catch (e) { return blank(); }
 }
@@ -264,13 +267,25 @@ let PLAN = [];
 const refreshPlan = () => { PLAN = buildPlan(); };
 const weekOf = (k) => PLAN.find((w) => w.start === mondayOf(k));
 // 某週實際使用的 7 天（AI 調整過就用調整後的）
-function daysOf(w) { const o = data.over[w.start]; return o && Array.isArray(o.days) && o.days.length === 7 ? o.days : w.days; }
+function baseDays(w) { const o = data.over[w.start]; return o && Array.isArray(o.days) && o.days.length === 7 ? o.days : w.days; }
+function daysOf(w) { return baseDays(w).map((d, i) => data.edit[addDays(w.start, i)] || d); }   // 使用者自行改的那天優先
+const baseDay = (k) => baseDays(weekOf(k))[dayIdx(k)];
+const clearEdits = (wk) => { for (let i = 0; i < 7; i++) delete data.edit[addDays(wk, i)]; };
+// 本週頁大卡片「改成」按鈕：換課型，份量用建議值（使用者 2026-12-14 要求，例如週四改跑社團間歇）
+const EDIT = ['rest', 'easy', 'interval', 'fartlek', 'z3', 'tempo', 'mp', 'lsd'];
+function editDay(type, k) {
+  const o = baseDay(k);
+  const x = { rest: { km: 0 }, interval: { km: 9, reps: 8, rep: 400 }, fartlek: { km: 6, reps: 6, on: 1 }, z3: { km: 7, tMin: 20 }, tempo: { km: 7, tMin: 20 }, mp: { km: 10, mpKm: 6 },
+    lsd: { km: o.type === 'lsd' ? o.km : 10 }, easy: o.type !== 'rest' && +o.km ? (o.min ? { min: o.min, km: o.km } : { km: o.km }) : { min: 30, km: 3.8 } }[type];
+  return { type, ...x, user: 1 };
+}
 const kmOfDays = (days) => days.reduce((x, d) => x + (+d.km || 0), 0);
 
 function describe(d, dateKey) {
   const P = paces(dateKey);
   const z = zoneTxt();
   if (d.desc) return d.desc;
+  if (d.user && d.type === 'interval') return `社團或自訂間歇：暖身 2 km → 快段約 ${fmtPace(P.interval)}/km${data.zones ? `、心率不超過 ${data.zones.floors[4] - 1}（Zone 4 上限）` : ''}，每趟間慢跑恢復 → 緩和 2 km。趟數先做到社團排的一半到三分之二，不舒服就停。前一天不練腿。`;
   if (d.recov) return `${z} 慢跑 ${d.min} 分鐘。腿還會痛就改成快走，刺痛或腫脹就停下來休息。`;
   switch (d.type) {
     case 'rest': return '完全休息或伸展、滾筒放鬆。白天若重訓，避免練腿到力竭。';
@@ -479,6 +494,45 @@ function mergeRhr(list, win) {
   }
   return n;
 }
+// 手錶心率區間：以 Garmin 為準（使用者 2026-12-14 決定），同步時自動改寫 Zone 2、Zone 3；回傳 1 表示有變動
+function mergeZones(z) {
+  const f = z && Array.isArray(z.floors) ? z.floors.map((x) => Math.round(+x)) : [];
+  const mx = Math.round(+(z && z.max));
+  if (f.length !== 5 || !(mx >= 100 && mx <= 230) || ![...f, mx + 1].every((x, i, a) => x >= 60 && (i === 0 || x > a[i - 1]))) return 0;
+  const s = data.set, nv = { z2Lo: f[1], z2Hi: f[2] - 1, z3Lo: f[2], z3Hi: f[3] - 1 };
+  const changed = Object.keys(nv).some((k) => +s[k] !== nv[k]) || !data.zones || data.zones.max !== mx || data.zones.floors.join() !== f.join();
+  Object.assign(s, nv);
+  data.zones = { method: String(z.method || ''), max: mx, lthr: +z.lthr || null, rest: +z.rest || null, floors: f, at: todayKey() };
+  return changed ? 1 : 0;
+}
+const ZMETHOD = { HR_MAX: '最大心率 %', HRR: '儲備心率 %', LACTATE_THRESHOLD: '臨界心率 %' };
+// Garmin 個人資料：年齡、身高、體重以 Garmin 為準（使用者 2026-12-14 要求自動化）；回傳 1 表示有變動
+function mergeProfile(p) {
+  if (!p || typeof p !== 'object') return 0;
+  const s = data.set, nv = {};
+  if (isKey(p.birth)) { const t = todayKey(); let a = +t.slice(0, 4) - +p.birth.slice(0, 4); if (t.slice(5) < p.birth.slice(5)) a--; if (a >= 10 && a <= 90) nv.age = a; }
+  if (+p.height >= 100 && +p.height <= 230) nv.height = Math.round(+p.height);
+  if (+p.weight >= 30 && +p.weight <= 200) nv.weight = Math.round(+p.weight * 10) / 10;
+  if (!Object.keys(nv).length) return 0;
+  const changed = Object.keys(nv).some((k) => +s[k] !== nv[k]);
+  Object.assign(s, nv);
+  data.profileAt = todayKey();
+  return changed ? 1 : 0;
+}
+// 目前實力自動更新：Garmin 跑出全馬／半馬／10K 距離，且是課表的檢驗／比賽日，或平均心率達 Zone 4（接近全力）時，採用最新一筆成績
+const RACE_D = [[42.195, 41.6, 43.6], [21.0975, 20.8, 21.9], [10, 9.85, 10.4]];
+function autoRecent() {
+  const s = data.set, z4 = data.zones ? data.zones.floors[3] : 0;
+  const hard = (a) => { const w = weekOf(a.date), d = w && daysOf(w)[dayIdx(a.date)]; return (d && ['test', 'race'].includes(d.type)) || (z4 && +a.hr >= z4); };
+  const cand = data.acts.filter((a) => a.garmin && +a.sec > 0 && (!isKey(s.recentDate) || a.date > s.recentDate) && hard(a))
+    .map((a) => ({ a, d: RACE_D.find(([, lo, hi]) => a.km >= lo && a.km <= hi) })).filter((x) => x.d)
+    .sort((x, y) => (x.a.date < y.a.date ? 1 : -1))[0];
+  if (!cand) return 0;
+  Object.assign(s, { recentDist: cand.d[0], recentTime: fmtTime(cand.a.sec), recentDate: cand.a.date, recentAuto: 1 });
+  return 1;
+}
+// 「這週的感受」點選標籤（不用打字）
+const FEEL = ['狀況很好', '腿痠', '小腿緊', '膝蓋不適', '腳踝／足底不適', '睡不好', '工作累', '感冒'];
 // 每晚睡眠：同一晚以最新同步為準，回傳有變動的晚數
 function mergeSleep(list) {
   let n = 0;
@@ -505,7 +559,8 @@ async function syncGarmin(manual = false) {
     let obj;
     try { obj = await decryptRuns(env, data.sync.pass); } catch (e) { return { error: '解密失敗：密碼和 GitHub 上設定的 RUNPLAN_PASSPHRASE 不一樣' }; }
     const r = mergeRuns(Array.isArray(obj.runs) ? obj.runs : []);
-    r.rhr = mergeRhr(Array.isArray(obj.rhr) ? obj.rhr : [], obj.rhrWin) +mergeSleep(Array.isArray(obj.sleep) ? obj.sleep : []);
+    r.rhr = mergeRhr(Array.isArray(obj.rhr) ? obj.rhr : [], obj.rhrWin) + mergeSleep(Array.isArray(obj.sleep) ? obj.sleep : []) + mergeZones(obj.zones) + mergeProfile(obj.profile);
+    r.recent = autoRecent(); r.rhr += r.recent;
     data.sync.at = obj.at || env.at || ''; data.sync.checked = Date.now();
     save();
     return r;
@@ -516,7 +571,7 @@ async function syncGarmin(manual = false) {
 const syncStale = () => !!data.sync.pass && (!data.sync.at || Date.now() - new Date(data.sync.at).getTime() > 3 * 86400000);
 async function autoSync() {
   const r = await syncGarmin();
-  if (r && !r.error && (r.add || r.rep)) { renderAll(); toast(`Garmin 自動同步：新增 ${r.add} 筆${r.rep ? `（${r.rep} 筆照課表紀錄換成實際數據）` : ''}`); }
+  if (r && !r.error && (r.add || r.rep)) { renderAll(); toast(`Garmin 自動同步：新增 ${r.add} 筆${r.rep ? `（${r.rep} 筆照課表紀錄換成實際數據）` : ''}${r.recent ? '，已更新目前實力' : ''}`); }
   else if (r && !r.error && r.rhr) renderAll();
   else if (r) renderSet();
 }
@@ -532,7 +587,7 @@ function reviewWeeks() {
   return { rv, next: addDays(rv, 7) };
 }
 function dayLine(d, k) {
-  const base = `${TYPES[d.type] || d.type}${d.km ? ` ${amtLong(d)}` : ''}`;
+  const base = `${d.user ? '【使用者自行改成】' : ''}${TYPES[d.type] || d.type}${d.km ? ` ${amtLong(d)}` : ''}`;
   return d.type === 'rest' ? base : `${base}（${describe(d, k).replace(/。$/, '')}）`;
 }
 // 恢復指標（Garmin 同步）：某週（週一起 7 天）的靜止心率平均、睡眠（只算有資料的晚上）
@@ -590,7 +645,7 @@ function buildPrompt(rv, next, feel) {
     daysOf(w).forEach((d, i) => lines.push(`- 週${DAYN[i]}：${dayLine(d, addDays(rv, i))}`));
     if (adj(rv)) lines.push(origLine(w));
   }
-  lines.push('', '## 我這週的感受', `身體狀況：${BODY[+(data.body[rv] || 0)]}`, feel && feel.trim() ? feel.trim() : '（未填其他感受）', '');
+  lines.push('', '## 我這週的感受', `身體狀況：${BODY[+(data.body[rv] || 0)]}`, ...((data.tags[rv] || []).length ? [`感受：${data.tags[rv].join('、')}`] : []), feel && feel.trim() ? feel.trim() : '（未填其他感受）', '');
   if (wn) {
     const head = `${next} 起，第 ${wn.n} 週，${PHASES[wn.phase]}${wn.recovery ? '，恢復週' : ''}`;
     lines.push(adj(next)
@@ -785,7 +840,7 @@ function renderWeek() {
     const k = addDays(viewWeek, i);
     const a = actsOn(k);
     const cls = ['day', a.length ? 'done' : (k < t && d.type !== 'rest' ? 'miss' : ''), k === selDay ? 'sel' : '', k === t ? 'today-d' : ''].join(' ');
-    return `<button class="${cls}" data-k="${k}"><div class="dn">${DAYN[i]}</div><div class="dk t-${d.type}">${d.type === 'rest' ? '休' : d.min ? `${d.min}′` : r1(d.km)}</div><div class="dt">${SHORT[d.type]}</div><i class="dot"></i></button>`;
+    return `<button class="${cls}" data-k="${k}"><div class="dn">${DAYN[i]}</div><div class="dk t-${d.type}">${d.type === 'rest' ? '休' : d.min ? `${d.min}′` : r1(d.km)}</div><div class="dt">${SHORT[d.type]}</div><i class="dot"></i>${data.edit[k] ? '<i class="ed">改</i>' : ''}</button>`;
   }).join('');
   const o = w && data.over[w.start];
   $('#weekNote').hidden = !o;
@@ -867,7 +922,21 @@ function renderDay(d, k) {
   const doneTxt = a.length ? `<div class="d-done">已完成：${a.map((x) => `<div class="act">${x.manual ? `<span class="tag">${x.plan ? '照課表' : '手動'}</span>` : ''}${r1(x.km)} km${x.sec ? ` · ${fmtTime(x.sec)} · ${fmtPace(x.sec / x.km)}/km` : ''}${x.hr ? ` · 心率 ${x.hr}` : ''}<button class="del" data-del="${esc(x.id)}" aria-label="刪除這筆紀錄">×</button></div>`).join('')}</div>` : '';
   card.innerHTML = `<div class="d-when">${when} · ${md(k)}</div>
     <div class="d-title">${TYPES[d.type] || d.type}${d.type === 'rest' ? '' : ` ${amt(d)}`}</div>
-    <div class="d-desc">${esc(describe(d, k))}</div>${doneTxt}${markTxt}`;
+    <div class="d-desc">${esc(describe(d, k))}</div>${doneTxt}${markTxt}${editBar(d, k)}`;
+}
+
+function renderTags(rv) {
+  const on = new Set(data.tags[rv] || []);
+  $('#rvTags').innerHTML = FEEL.map((x) => `<button class="chip${on.has(x) ? ' on' : ''}" data-tag="${x}" aria-pressed="${on.has(x)}">${x}</button>`).join('');
+}
+
+function editBar(d, k) {
+  const w = weekOf(k);
+  if (!w) return '';
+  const b = baseDay(k), ed = data.edit[k];
+  const warn = ed && w.phase === 'recov' && !['rest', 'easy'].includes(d.type) ? '<p class="d-warn">⚠ 賽後恢復期還不建議練強度，建議改回輕鬆跑。</p>' : '';
+  return `<div class="d-edit" role="group" aria-label="改這天的課表"><span>改成</span>${EDIT.map((x) => `<button class="${d.type === x ? 'on' : ''}" data-edit="${x}" aria-pressed="${d.type === x}">${x === 'rest' ? '休息' : SHORT[x]}</button>`).join('')}</div>${warn}
+    ${ed ? `<div class="d-edited">已自行改過（原本：${TYPES[b.type] || b.type}${b.type === 'rest' ? '' : ` ${amt(b)}`}）<button class="text-btn undo" data-edit="undo">還原</button></div>` : ''}`;
 }
 
 function renderYear() {
@@ -905,6 +974,13 @@ function renderSet() {
   $('#sRecov').value = String(s.recovWeeks);
   const P = paces(todayKey());
   $('#paceInfo').textContent = `估計全馬 ${P.pred ? fmtTime(P.pred) : '—'}（${fmtPace(P.curMP)}/km）→ 目標 ${fmtPace(P.goalMP)}/km。配速跑會從目前實力逐週過渡到目標；檢驗後更新成績即可。輕鬆跑與 LSD：${zoneTxt()}${+s.z2Lo && +s.z2Hi ? '' : '（請填手錶的 Zone 2 數字）'}`;
+  $('#recentInfo').hidden = !s.recentAuto;
+  $('#profileInfo').hidden = !data.profileAt;
+  const dn = ({ '42.195': '全馬', '21.0975': '半馬', '10': '10K' })[String(+s.recentDist)] || '';
+  $('#advSum').textContent = [`比賽 ${s.race}`, `目標 ${s.goal}`, s.recentTime && `實力 ${dn} ${s.recentTime}`, +s.z2Lo && +s.z2Hi && `Zone 2 ${s.z2Lo}–${s.z2Hi}`, +s.weight && `${s.weight} kg`].filter(Boolean).join(' · ');
+  const z = data.zones;
+  $('#zoneInfo').hidden = !z;
+  if (z) $('#zoneInfo').textContent = `✓ 已依 Garmin 手錶自動更新（${md(z.at)}）：最大心率 ${z.max}${z.lthr ? `、臨界心率 ${z.lthr}` : ''}${z.rest ? `、靜止心率 ${z.rest}` : ''}，區間依${ZMETHOD[z.method] || z.method || '手錶設定'}。之後每次同步都以 Garmin 為準，在這裡手動改的數字會被覆蓋；要改請到手錶或 Garmin Connect 的心率區間設定。`;
   $('#syncPass').value = data.sync.pass;
   const st = !data.sync.pass ? '尚未設定。' : data.sync.at ? `雲端資料時間：${data.sync.at.slice(0, 16).replace('T', ' ')}${syncStale() ? '（⚠ 超過 3 天沒更新，請到 GitHub Actions 看是否失敗或 Garmin API key 過期）' : ''}` : '已設定密碼，尚未成功同步。';
   $('#syncInfo').textContent = st;
@@ -942,7 +1018,7 @@ function bind() {
     if (a.dataset.rule === 'apply') {
       const r = ruleCheck(rv, next);
       if (!r || !r.changed) return;
-      data.over[next] = { days: r.days, note: ruleNote(r), at: todayKey(), src: 'rule' };
+      data.over[next] = { days: r.days, note: ruleNote(r), at: todayKey(), src: 'rule' }; clearEdits(next);
       data.rule[rv] = 'applied';
       toast('本週課表已依規則調整');
     }
@@ -969,6 +1045,14 @@ function bind() {
     viewWeek = mondayOf(r.date); selDay = r.date; renderAll(); toast('已新增跑步紀錄');
   });
   $('#dayCard').addEventListener('click', (e) => {
+    const ed = e.target.closest('[data-edit]');
+    if (ed) {
+      const v = ed.dataset.edit;
+      if (v === 'undo' || v === baseDay(selDay).type) delete data.edit[selDay];
+      else data.edit[selDay] = editDay(v, selDay);
+      save(); renderAll(); toast(data.edit[selDay] ? `已改成${TYPES[v]}（AI 審視會標明）` : '已還原原課表');
+      return;
+    }
     const m = e.target.closest('[data-mark]');
     if (m) {
       const v = m.dataset.mark;
@@ -1003,11 +1087,20 @@ function bind() {
     ({ rv, next } = reviewWeeks());
     $('#rvRange').textContent = `審視：${md(rv)}–${md(addDays(rv, 6))}　→　調整${tgtName(next)}：${md(next)}–${md(addDays(next, 6))}`;
     $('#rvFeel').value = data.feel[rv] || '';
+    renderTags(rv);
     $('#rvReply').value = ''; $('#rvPreview').innerHTML = '';
     $('#rvPrompt').textContent = buildPrompt(rv, next, $('#rvFeel').value);
     $('#reviewSheet').hidden = false; document.body.style.overflow = 'hidden';
   });
   $('#rvClose').addEventListener('click', () => { $('#reviewSheet').hidden = true; document.body.style.overflow = ''; });
+  $('#rvTags').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tag]');
+    if (!b) return;
+    const tg = new Set(data.tags[rv] || []), v = b.dataset.tag;
+    if (tg.has(v)) tg.delete(v); else { tg.add(v); if (v === '狀況很好') FEEL.forEach((x) => x !== v && tg.delete(x)); else tg.delete('狀況很好'); }
+    data.tags[rv] = FEEL.filter((x) => tg.has(x)); save(); renderTags(rv);
+    $('#rvPrompt').textContent = buildPrompt(rv, next, $('#rvFeel').value);
+  });
   $('#rvFeel').addEventListener('input', () => { data.feel[rv] = $('#rvFeel').value; save(); $('#rvPrompt').textContent = buildPrompt(rv, next, $('#rvFeel').value); });
   $('#rvCopy').addEventListener('click', async () => {
     const txt = buildPrompt(rv, next, $('#rvFeel').value);
@@ -1047,7 +1140,7 @@ function bind() {
       <button class="big-btn primary" id="rvApply">套用到${tgtName(next)}</button>`;
     $('#rvApply').addEventListener('click', () => {
       if (!parsed) return;
-      data.over[next] = { days: parsed.days, note: parsed.note, at: todayKey() };
+      data.over[next] = { days: parsed.days, note: parsed.note, at: todayKey() }; clearEdits(next);
       data.reviews.push({ week: rv, at: todayKey(), note: parsed.note });
       save(); $('#reviewSheet').hidden = true; document.body.style.overflow = '';
       const t = todayKey();
@@ -1080,7 +1173,7 @@ function bind() {
   // 全年：展開週、還原
   $('#yearList').addEventListener('click', (e) => {
     const u = e.target.closest('[data-undo]');
-    if (u) { if (confirm('還原這週為原本的課表？')) { const wk = u.dataset.undo; if ((data.over[wk] || {}).src === 'rule') data.rule[addDays(wk, -7)] = 'skipped'; delete data.over[wk]; save(); renderAll(); } return; }
+    if (u) { if (confirm('還原這週為原本的課表？')) { const wk = u.dataset.undo; if ((data.over[wk] || {}).src === 'rule') data.rule[addDays(wk, -7)] = 'skipped'; delete data.over[wk]; clearEdits(wk); save(); renderAll(); } return; }
     const b = e.target.closest('.wk-row');
     if (b) { const d = b.nextElementSibling; d.hidden = !d.hidden; }
   });
@@ -1094,6 +1187,7 @@ function bind() {
       if ((k === 'race' || k === 'start' || k === 'recentDate') && v && !isKey(v)) { renderSet(); return; }
       if (/^z[23]/.test(k) && v && !(+v >= 80 && +v <= 200)) { toast('心率請填 80–200'); renderSet(); return; }
       data.set[k] = k === 'recentDist' || k === 'recovWeeks' ? +v : v;
+      if (k.startsWith('recent')) delete data.set.recentAuto;
       if (k === 'z2Lo' || k === 'z2Hi') {
         const lo = +data.set.z2Lo, hi = +data.set.z2Hi;
         if (lo && hi && lo >= hi) toast('Zone 2 下限要小於上限');

@@ -72,6 +72,8 @@
   <!-- 設定 -->
   <section id="view-set" class="view">
     <h1 class="page-title">設定</h1>
+    <details class="adv" id="advSet">
+    <summary class="card adv-sum"><span class="card-title">進階設定</span><span class="hint" id="advSum"></span></summary>
     <div class="card">
       <div class="card-title">目標</div>
       <label class="kv"><span>比賽日期</span><input type="date" id="sRace"></label>
@@ -88,17 +90,21 @@
       <label class="kv"><span>成績</span><input type="text" id="sRecentTime" inputmode="numeric" placeholder="5:32:15"></label>
       <label class="kv"><span>日期</span><input type="date" id="sRecentDate"></label>
       <p class="hint" id="paceInfo"></p>
+      <p class="hint" id="recentInfo" hidden>✓ 已依 Garmin 自動更新（課表的檢驗／比賽日，或平均心率達 Zone 4 的全馬、半馬、10K）。</p>
     </div>
     <div class="card">
       <div class="card-title">個人資料（只存在這支手機，給 AI 審視參考）</div>
       <label class="kv"><span>年齡</span><input type="number" id="sAge" min="10" max="90"></label>
       <label class="kv"><span>身高 cm</span><input type="number" id="sHeight" min="100" max="230"></label>
       <label class="kv"><span>體重 kg</span><input type="number" id="sWeight" min="30" max="200" step="0.1"></label>
+      <p class="hint" id="profileInfo" hidden>✓ 年齡、身高、體重已依 Garmin 自動更新，之後每次同步以 Garmin 為準。</p>
       <label class="kv"><span>Zone 2 心率（照手錶）</span><span class="z2"><input type="number" id="sZ2Lo" min="80" max="200" inputmode="numeric" placeholder="下限">–<input type="number" id="sZ2Hi" min="80" max="200" inputmode="numeric" placeholder="上限"></span></label>
       <label class="kv"><span>Zone 3 心率（照手錶）</span><span class="z2"><input type="number" id="sZ3Lo" min="80" max="200" inputmode="numeric" placeholder="下限">–<input type="number" id="sZ3Hi" min="80" max="200" inputmode="numeric" placeholder="上限"></span></label>
       <p class="hint">Garmin Connect App →「裝置」→ 你的手錶 →「使用者設定」→「心率區間」查 Zone 2、Zone 3。沒填時 Zone 2 上限用 180 − 年齡，Zone 3 用 Zone 2 上限 +1～+15 推算。</p>
+      <p class="hint" id="zoneInfo" hidden></p>
       <label class="kv col"><span>其他限制（例如：白天重訓、只能晚上跑）</span><textarea id="sLimits" rows="2"></textarea></label>
     </div>
+    </details>
     <div class="card">
       <div class="card-title">Garmin 自動同步</div>
       <label class="kv"><span>同步密碼</span><input type="password" id="syncPass" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="與 GitHub 設定相同"></label>
@@ -155,8 +161,9 @@
     </header>
     <p class="hint" id="rvRange"></p>
     <div class="card">
-      <div class="card-title">步驟 1：這週的感受（選填）</div>
-      <textarea id="rvFeel" rows="3" placeholder="例如：週四跑完右膝外側有點緊，睡眠 6 小時，體重 84.2"></textarea>
+      <div class="card-title">步驟 1：這週的感受（點選，可不填）</div>
+      <div class="chips" id="rvTags" role="group" aria-label="這週的感受"></div>
+      <textarea id="rvFeel" rows="2" placeholder="其他補充（選填）"></textarea>
     </div>
     <div class="card">
       <div class="card-title">步驟 2：交給 Claude</div>

@@ -1,6 +1,6 @@
 """Garmin 跑步紀錄自動同步（由 GitHub Actions 每天執行）
 
-流程：Garmin Personal API key → 換 24 小時 token → 查最近 N 天的活動 → 只留跑步（另抓每日靜止心率、每晚睡眠）
+流程：Garmin Personal API key → 換 24 小時 token → 查最近 N 天的活動 → 只留跑步（另抓每日靜止心率、每晚睡眠、手錶心率區間、生日身高體重）
 → 用使用者自訂密碼加密（PBKDF2-SHA256 + AES-256-GCM）→ 寫出 runs.enc.json。
 App 在手機上用同一組密碼解密後合併（app.js 的 syncGarmin()）。
 
@@ -23,6 +23,8 @@ TOKEN_PATH = '/personalapitoken-service/personal-api/personal-api-key/token'
 SEARCH_PATH = '/activitylist-service/activities/search/activities'
 RHR_PATH = '/wellness-service/wellness/dailyHeartRate'     # 每日心率（含 restingHeartRate）
 SLEEP_PATH = '/sleep-service/sleep/dailySleepSummariesByDate'   # 多晚睡眠摘要（每晚一筆）
+ZONES_PATH = '/biometric-service/heartRateZones/v2'             # 手錶的心率區間設定（Garmin 官方範例列出的端點）
+PROFILE_PATH = '/userprofile-service/userprofile/user-settings'  # 生日、身高、體重
 ITER = 310_000            # PBKDF2 次數（OWASP 2023 建議 SHA-256 ≥ 310,000）
 DAYS = 14                 # 每次抓最近幾天
 TZ = timezone(timedelta(hours=8))   # 台灣時間
@@ -106,6 +108,71 @@ def fetch_rhr(s, token: str, end: date, days: int, slept: set[str]) -> list[dict
     return sorted(out, key=lambda x: x['date'])
 
 
+def to_zones(j) -> dict | None:
+    """心率區間回應 → {sport, method, max, lthr, rest, floors[5]}；跑步優先，沒有就用預設。格式不符時回傳 None（App 不改設定）。
+    欄位名稱依 Garmin Connect 心率區間設定的慣用名稱（zone1Floor…zone5Floor、maxHeartRateUsed 等），2026-12-14 尚未以真實資料驗證。"""
+    items = j if isinstance(j, list) else [j] if isinstance(j, dict) else []
+    items = [x for x in items if isinstance(x, dict)]
+    pick = next((x for x in items if str(x.get('sport', '')).upper() == 'RUNNING'), None) or next((x for x in items if str(x.get('sport', '')).upper() == 'DEFAULT'), None) or (items[0] if items else None)
+    if not pick:
+        return None
+    floors = [num(pick.get(f'zone{i}Floor')) for i in range(1, 6)]
+    mx = num(pick.get('maxHeartRateUsed'))
+    if not all(floors) or not mx or not all(60 <= f <= 230 for f in floors + [mx]) or not all(a < b for a, b in zip(floors + [mx], floors[1:] + [mx + 1])):
+        return None
+    lthr, rest = num(pick.get('lactateThresholdHeartRateUsed')), num(pick.get('restingHeartRateUsed'))
+    return {'sport': str(pick.get('sport') or ''), 'method': str(pick.get('trainingMethod') or ''), 'max': round(mx),
+            'lthr': round(lthr) if lthr else None, 'rest': round(rest) if rest else None, 'floors': [round(f) for f in floors]}
+
+
+def fetch_zones(s, token: str) -> dict | None:
+    """手錶的心率區間設定。失敗或格式不符時回傳 None，不影響跑步同步。紀錄只印欄位名稱（Actions log 公開）。"""
+    try:
+        r = s.get(BASE + ZONES_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30)
+        if r.status_code >= 400:
+            print(f'心率區間：HTTP {r.status_code}')
+            return None
+        j = r.json()
+        first = (j[0] if isinstance(j, list) and j else j) if isinstance(j, (list, dict)) else {}
+        z = to_zones(j)
+        print(f'心率區間：{"已取得" if z else "格式不符，未採用"}；共 {len(j) if isinstance(j, list) else 1} 組，欄位 {sorted(first.keys()) if isinstance(first, dict) else "-"}')
+        return z
+    except Exception as e:
+        print(f'心率區間：失敗（{type(e).__name__}）')
+        return None
+
+
+def to_profile(j) -> dict | None:
+    """使用者設定回應 → {birth, height(cm), weight(kg)}。Garmin 的體重單位是公克；格式不符時回傳 None（App 不改設定）。
+    欄位名稱依 Garmin Connect user-settings 的慣用格式（userData.birthDate／height／weight），2026-12-14 尚未以真實資料驗證。"""
+    u = j.get('userData') if isinstance(j, dict) else None
+    if not isinstance(u, dict):
+        return None
+    birth = str(u.get('birthDate') or '')[:10]
+    h, w = num(u.get('height')), num(u.get('weight'))
+    out = {'birth': birth if len(birth) == 10 and birth[4] == '-' else None,
+           'height': round(h) if h and 100 <= h <= 230 else None,
+           'weight': round(w / 1000, 1) if w and 30000 <= w <= 200000 else None}
+    return out if any(out.values()) else None
+
+
+def fetch_profile(s, token: str) -> dict | None:
+    """年齡、身高、體重。失敗或格式不符時回傳 None，不影響跑步同步。紀錄只印欄位名稱（Actions log 公開）。"""
+    try:
+        r = s.get(BASE + PROFILE_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30)
+        if r.status_code >= 400:
+            print(f'個人資料：HTTP {r.status_code}')
+            return None
+        j = r.json()
+        p = to_profile(j)
+        u = j.get('userData') if isinstance(j, dict) else None
+        print(f'個人資料：{"已取得 " + "、".join(k for k, v in p.items() if v) if p else "格式不符，未採用"}；欄位 {sorted(u.keys())[:30] if isinstance(u, dict) else sorted(j.keys())[:30] if isinstance(j, dict) else "-"}')
+        return p
+    except Exception as e:
+        print(f'個人資料：失敗（{type(e).__name__}）')
+        return None
+
+
 def to_sleep(j) -> dict | None:
     """睡眠摘要的一晚 → {date, sec, deep, rem}（秒）；沒戴錶睡、沒有總睡眠時回傳 None。欄位已於 2026-12-14 實際同步確認。
     calendarDate 照 Garmin Connect 的顯示習慣應是醒來那天（未逐筆驗證），App 直接照此日期歸週。"""
@@ -139,7 +206,7 @@ def fetch_sleep(s, token: str, end: date, days: int) -> list[dict]:
         return []
 
 
-def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict], list[dict]]:
+def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict], list[dict], dict | None, dict | None]:
     import requests
     s = requests.Session()
     r = s.post(BASE + TOKEN_PATH, headers={'Accept': '*/*', 'Authorization': f'ApiKey {api_key}'}, timeout=30)
@@ -150,6 +217,8 @@ def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict], list[dict]]:
     end = datetime.now(TZ).date()
     sleep = fetch_sleep(s, token, end, days + 1)       # 多抓一晚，涵蓋靜止心率最早的那天
     rhr = fetch_rhr(s, token, end, days, {x['date'] for x in sleep})
+    zones = fetch_zones(s, token)
+    profile = fetch_profile(s, token)
     out, start = [], 0
     while True:
         r = s.get(BASE + SEARCH_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30,
@@ -160,7 +229,7 @@ def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict], list[dict]]:
             page = page.get('activityList') or page.get('activities') or []
         out += page
         if len(page) < 100 or start > 1000:
-            return out, rhr, sleep
+            return out, rhr, sleep, zones, profile
         start += 100
 
 
@@ -170,7 +239,7 @@ def main() -> None:
         fail('沒有設定 GitHub Secret GARMIN_PERSONAL_API_KEY')
     if len(pw) < 12:
         fail('GitHub Secret RUNPLAN_PASSPHRASE 沒設定或少於 12 個字元')
-    acts, rhr, sleep = fetch(key, DAYS)
+    acts, rhr, sleep, zones, profile = fetch(key, DAYS)
     runs = [x for x in (to_run(a) for a in acts if is_run(a)) if x]
     now = datetime.now(TZ).isoformat(timespec='seconds')
     # 欄位對照紀錄：只印欄位名稱與筆數，不印內容（Actions log 是公開的）
@@ -179,7 +248,7 @@ def main() -> None:
     with open(out, 'w', encoding='utf-8') as f:
         today = datetime.fromisoformat(now).date()
         win = [(today - timedelta(days=DAYS)).isoformat(), (today - timedelta(days=1)).isoformat()]   # 這次檢查過靜止心率的日期範圍
-        json.dump({**encrypt({'at': now, 'days': DAYS, 'runs': runs, 'rhr': rhr, 'rhrWin': win, 'sleep': sleep}, pw), 'at': now}, f)
+        json.dump({**encrypt({'at': now, 'days': DAYS, 'runs': runs, 'rhr': rhr, 'rhrWin': win, 'sleep': sleep, 'zones': zones, 'profile': profile}, pw), 'at': now}, f)
     print(f'已寫出 {out}')
 
 

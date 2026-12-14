@@ -114,7 +114,7 @@ a.text-btn { display: inline-block; text-decoration: none; }
 .bar i { display: block; height: 100%; width: 0; border-radius: 5px; background: linear-gradient(90deg, var(--accent-2), var(--accent)); transition: width .4s; }
 .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; margin-top: 14px; }
 .day {
-  border-radius: 12px; background: var(--surface-2); padding: 6px 0 7px; text-align: center; font-size: 12px; line-height: 1.35;
+  position: relative; border-radius: 12px; background: var(--surface-2); padding: 6px 0 7px; text-align: center; font-size: 12px; line-height: 1.35;
   border: 2px solid transparent; min-width: 0;
 }
 .day .dn { color: var(--muted); }
@@ -220,3 +220,25 @@ details > textarea { margin-top: 8px; }
 .fill-row span { flex: 1; min-width: 0; }
 .fill-row .text-btn { flex: none; }
 .kv input[type=password] { width: 170px; }
+
+/* 本週大卡片「改成」按鈕（v1.11.0） */
+.today .d-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 14px; }
+.today .d-edit span { font-size: 13px; opacity: .85; margin-right: 2px; }
+.today .d-edit button { min-height: 36px; min-width: 44px; padding: 0 12px; border-radius: 999px; font-size: 14px; font-weight: 600; color: #fff; background: rgba(255, 255, 255, .22); }
+.today .d-edit button.on { background: rgba(255, 255, 255, .92); color: var(--accent); }
+.today.rest .d-edit button.on { color: #8E776C; }
+.today .d-edit button:active { opacity: .7; }
+.today .d-edited { margin-top: 8px; font-size: 13px; }
+.today .d-edited .undo { color: #fff; margin-left: 8px; text-decoration: underline; }
+.today .d-warn { margin-top: 8px; font-size: 13px; font-weight: 700; }
+.day .ed { position: absolute; top: 3px; right: 4px; font-size: 9.5px; font-style: normal; font-weight: 700; color: var(--accent); }
+
+/* 感受標籤、進階設定收合（v1.11.0） */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.chip { min-height: 36px; padding: 0 14px; border-radius: 999px; background: var(--surface-2); color: var(--text); font-size: 14px; }
+.chip.on { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.adv > summary { list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.adv > summary::-webkit-details-marker { display: none; }
+.adv > summary .card-title::after { content: ' ▸'; color: var(--muted); }
+.adv[open] > summary .card-title::after { content: ' ▾'; }
+.adv > summary .hint { margin: 0; }
