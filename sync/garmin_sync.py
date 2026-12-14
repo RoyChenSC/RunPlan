@@ -72,6 +72,43 @@ def encrypt(obj: dict, passphrase: str) -> dict:
     return {'v': 1, 'kdf': 'PBKDF2-SHA256', 'iter': ITER, 'alg': 'AES-256-GCM', 'salt': b64(salt), 'iv': b64(iv), 'ct': b64(ct)}
 
 
+def key_paths(obj, prefix: str = '', depth: int = 3) -> list[str]:
+    """只列 JSON 欄位名稱（含巢狀，陣列取第一筆），不含任何數值。"""
+    if isinstance(obj, list):
+        return key_paths(obj[0], prefix + '[]', depth) if obj else [prefix + '[]']
+    if not isinstance(obj, dict) or depth <= 0:
+        return [prefix] if prefix else []
+    out = []
+    for k in sorted(obj):
+        p = f'{prefix}.{k}' if prefix else str(k)
+        v = obj[k]
+        out += key_paths(v, p, depth - 1) if isinstance(v, (dict, list)) and v else [p]
+    return out
+
+
+# 試抓靜止心率：路徑出自 Garmin 官方範例（前兩個）與 python-garminconnect 文件（第三個）。只印欄位名稱，不印數值。
+PROBES = [
+    ('每日摘要', '/usersummary-service/v2/dailysummaries', lambda d: {'startDate': d, 'endDate': d}),
+    ('每日心率', '/wellness-service/wellness/dailyHeartRate', lambda d: {'date': d}),
+    ('心率統計', '/usersummary-service/stats/heartRate/daily/{d}/{d}', lambda d: None),
+]
+
+
+def probe(s, token: str, day: str) -> None:
+    for name, path, params in PROBES:
+        try:
+            r = s.get(BASE + path.format(d=day), headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30, params=params(day))
+            if r.status_code >= 400:
+                print(f'試抓 {name}：HTTP {r.status_code}')
+                continue
+            keys = key_paths(r.json())
+            rest = [k for k in keys if 'rest' in k.lower()]
+            print(f'試抓 {name}：HTTP {r.status_code}，欄位 {len(keys)} 個，含 rest 的欄位：{rest or "無"}')
+            print(f'  欄位：{keys[:80]}')
+        except Exception as e:   # 試抓失敗不影響跑步同步
+            print(f'試抓 {name}：失敗（{type(e).__name__}）')
+
+
 def fetch(api_key: str, days: int) -> list[dict]:
     import requests
     s = requests.Session()
@@ -81,6 +118,7 @@ def fetch(api_key: str, days: int) -> list[dict]:
     r.raise_for_status()
     token = r.text.strip().strip('"')
     end = datetime.now(TZ).date()
+    probe(s, token, (end - timedelta(days=1)).isoformat())
     out, start = [], 0
     while True:
         r = s.get(BASE + SEARCH_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30,
