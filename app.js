@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.8.0';
+const VERSION = '1.9.0';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -59,6 +59,7 @@ function blank() {
     sync: { pass: '', at: '', checked: 0 },   // Garmin 自動同步：解密密碼（只存在這支手機）、資料產生時間、上次檢查時間
     aiSkip: {},      // 週一 17:00「AI 分析時間」卡片按了「這週不用」：{ 被審視週的週一: true }
     rhr: {},         // Garmin 同步的每日靜止心率：{ 日期: 次/分 }
+    sleep: {},       // Garmin 同步的每晚睡眠：{ 醒來日期: { s 總睡眠秒, d 深睡秒, r REM 秒 } }
   };
 }
 function load() {
@@ -71,7 +72,7 @@ function load() {
     if ((d.ver || 1) < 2) { if (set.start === '2026-12-14') set.start = b.set.start; if (d.set && d.set.recovWeeks == null) set.recovWeeks = b.set.recovWeeks; }
     return {
       ...b, ...d, ver: 2, set,
-      acts: Array.isArray(d.acts) ? d.acts.filter((a) => !a.plan) : [], /* v1.8.0：取消「完成課表」，舊的照課表紀錄移除，以 Garmin 為主 */ over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {}, miss: d.miss || {}, aiSkip: d.aiSkip || {}, rhr: d.rhr || {}, sync: { ...b.sync, ...(d.sync || {}) },
+      acts: Array.isArray(d.acts) ? d.acts.filter((a) => !a.plan) : [], /* v1.8.0：取消「完成課表」，舊的照課表紀錄移除，以 Garmin 為主 */ over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {}, miss: d.miss || {}, aiSkip: d.aiSkip || {}, rhr: d.rhr || {}, sleep: d.sleep || {}, sync: { ...b.sync, ...(d.sync || {}) },
     };
   } catch (e) { return blank(); }
 }
@@ -472,6 +473,19 @@ function mergeRhr(list) {
   }
   return n;
 }
+// 每晚睡眠：同一晚以最新同步為準，回傳有變動的晚數
+function mergeSleep(list) {
+  let n = 0;
+  const sec = (v) => (v == null || !(+v >= 0) ? null : Math.round(+v));
+  for (const x of list) {
+    const s = sec(x && x.sec);
+    if (!x || !isKey(x.date) || !(s >= 3600 && s <= 16 * 3600)) continue;
+    const v = { s, d: sec(x.deep), r: sec(x.rem) }, o = data.sleep[x.date];
+    if (o && o.s === v.s && o.d === v.d && o.r === v.r) continue;
+    data.sleep[x.date] = v; n++;
+  }
+  return n;
+}
 let syncing = false;
 async function syncGarmin(manual = false) {
   if (!data.sync.pass || syncing) return manual ? { error: '請先輸入同步密碼' } : null;
@@ -485,7 +499,7 @@ async function syncGarmin(manual = false) {
     let obj;
     try { obj = await decryptRuns(env, data.sync.pass); } catch (e) { return { error: '解密失敗：密碼和 GitHub 上設定的 RUNPLAN_PASSPHRASE 不一樣' }; }
     const r = mergeRuns(Array.isArray(obj.runs) ? obj.runs : []);
-    r.rhr = mergeRhr(Array.isArray(obj.rhr) ? obj.rhr : []);
+    r.rhr = mergeRhr(Array.isArray(obj.rhr) ? obj.rhr : []) + mergeSleep(Array.isArray(obj.sleep) ? obj.sleep : []);
     data.sync.at = obj.at || env.at || ''; data.sync.checked = Date.now();
     save();
     return r;
@@ -514,6 +528,21 @@ function reviewWeeks() {
 function dayLine(d, k) {
   const base = `${TYPES[d.type] || d.type}${d.km ? ` ${amtLong(d)}` : ''}`;
   return d.type === 'rest' ? base : `${base}（${describe(d, k).replace(/。$/, '')}）`;
+}
+// 恢復指標（Garmin 同步）：某週（週一起 7 天）的靜止心率平均、睡眠（只算有資料的晚上）
+const weekKeys = (s) => Array.from({ length: 7 }, (_, i) => addDays(s, i));
+function rhrAvg(s) { const v = weekKeys(s).map((k) => data.rhr[k]).filter(Boolean); return v.length ? Math.round(v.reduce((x, y) => x + y, 0) / v.length) : 0; }
+function sleepStats(s) {
+  const nights = weekKeys(s).filter((k) => data.sleep[k]).map((k) => ({ k, ...data.sleep[k] }));
+  const dr = nights.filter((n) => n.d != null || n.r != null);
+  return { nights, avg: nights.length ? nights.reduce((x, n) => x + n.s, 0) / nights.length : 0, dr: dr.length ? dr.reduce((x, n) => x + (n.d || 0) + (n.r || 0), 0) / dr.length : 0, hasDr: dr.length > 0 };
+}
+const hmTxt = (sec) => { const m = Math.round(sec / 60); return `${Math.floor(m / 60)} 小時 ${m % 60} 分`; };
+function recoveryLines(rv) {
+  const r = rhrAvg(rv), rp = rhrAvg(addDays(rv, -7)), sl = sleepStats(rv), out = [];
+  if (r) out.push(`- 靜止心率：本週平均 ${r}${rp ? `（前一週 ${rp}，${r > rp ? '↑' : r < rp ? '↓' : '＝'}${r !== rp ? Math.abs(r - rp) : ''}）` : ''}；每日：${weekKeys(rv).filter((k) => data.rhr[k]).map((k) => `${md(k)} ${data.rhr[k]}`).join('、')}`);
+  if (sl.nights.length) out.push(`- 睡眠：本週平均 ${hmTxt(sl.avg)}（${sl.nights.length}／7 晚有戴錶）${sl.hasDr ? `，深睡＋REM 平均 ${hmTxt(sl.dr)}` : ''}；每晚（醒來日期）：${sl.nights.map((n) => `${md(n.k)} ${hmTxt(n.s)}`).join('、')}`);
+  return out;
 }
 function buildPrompt(rv, next, feel) {
   const s = data.set, P = paces(next);
@@ -545,6 +574,8 @@ function buildPrompt(rv, next, feel) {
   if (un.length) lines.push('', `未記錄（不確定有沒有跑）：${un.map((k) => `${k}（${DAYN[dayIdx(k)]}）`).join('、')}`);
   const ms = missIn(rv);
   if (ms.length) lines.push('', `標記沒跑：${ms.map((k) => `${k}（${DAYN[dayIdx(k)]}）`).join('、')}`);
+  const rec = recoveryLines(rv);
+  if (rec.length) lines.push('', '## 恢復指標（Garmin 自動同步；沒戴錶的日子沒有資料，不代表數值差）', ...rec);
   if (w) { lines.push('', '## 本週原本的課表'); daysOf(w).forEach((d, i) => lines.push(`- 週${DAYN[i]}：${dayLine(d, addDays(rv, i))}`)); }
   lines.push('', '## 我這週的感受', `身體狀況：${BODY[+(data.body[rv] || 0)]}`, feel && feel.trim() ? feel.trim() : '（未填其他感受）', '');
   if (wn) {
@@ -691,10 +722,12 @@ function toast(msg) {
 function renderGarminLast() {
   const from = addDays(viewWeek, -7);
   const g = actsIn(from).filter((a) => a.garmin);
-  const rAvg = (s) => { const v = Array.from({ length: 7 }, (_, i) => data.rhr[addDays(s, i)]).filter(Boolean); return v.length ? Math.round(v.reduce((x, y) => x + y, 0) / v.length) : 0; };
-  const rhr = rAvg(from), rPrev = rAvg(addDays(from, -7)), dRhr = rhr && rPrev ? rhr - rPrev : null;
+  const rhr = rhrAvg(from), rPrev = rhrAvg(addDays(from, -7)), dRhr = rhr && rPrev ? rhr - rPrev : null;
+  // 睡眠：只算有戴錶睡的晚上（日期為醒來那天），沒資料的晚上不算 0
+  const { nights, avg: slp, dr: drAvg, hasDr } = sleepStats(from);
+  const hm = (s) => { const m = Math.round(s / 60); return `${Math.floor(m / 60)}<small>小時</small>${m % 60}<small>分</small>`; };
   const box = $('#garminCard');
-  box.hidden = !g.length && !rhr;
+  box.hidden = !g.length && !rhr && !nights.length;
   if (box.hidden) return;
   const km = sumKm(g);
   const ts = g.filter((a) => a.sec), sec = ts.reduce((x, a) => x + a.sec, 0), tkm = sumKm(ts);
@@ -710,7 +743,8 @@ function renderGarminLast() {
       ${cell(sec && tkm ? `${fmtPace(sec / tkm)}<small>/km</small>` : '—', '平均配速')}
       ${cell(hr ? `♥ ${hr}` : '—', '平均心率', 'hr')}
       ${cell(mx ? `♥ ${mx}` : '—', '最高心率', 'hr')}
-      ${rhr ? `<div class="g-rhr"><span><i>靜止心率</i><small>上週平均（每日 Garmin）</small></span><b>${rhr}<small>bpm</small></b>${dRhr == null ? '' : `<em class="${dRhr > 0 ? 'up' : dRhr < 0 ? 'down' : ''}">${dRhr > 0 ? '↑' : dRhr < 0 ? '↓' : '＝'}${dRhr ? Math.abs(dRhr) : ''}<small>比前一週</small></em>`}</div>` : ''}
+      ${rhr ? `<div class="g-line g-rhr"><span><i>靜止心率</i><small>上週平均</small></span><b>${rhr}<small>bpm</small></b>${dRhr == null ? '' : `<em class="${dRhr > 0 ? 'up' : dRhr < 0 ? 'down' : ''}">${dRhr > 0 ? '↑' : dRhr < 0 ? '↓' : '＝'}${dRhr ? Math.abs(dRhr) : ''}<small>比前一週</small></em>`}</div>` : ''}
+      ${nights.length ? `<div class="g-line g-sleep"><span><i>睡眠</i><small>上週平均（${nights.length}／7 晚）</small></span><b>${hm(slp)}</b>${hasDr ? `<em>${hm(drAvg)}<small class="lbl">深睡＋REM</small></em>` : ''}</div>` : ''}
     </div>`;
 }
 

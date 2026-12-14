@@ -1,6 +1,6 @@
 """Garmin 跑步紀錄自動同步（由 GitHub Actions 每天執行）
 
-流程：Garmin Personal API key → 換 24 小時 token → 查最近 N 天的活動 → 只留跑步（另抓每日靜止心率）
+流程：Garmin Personal API key → 換 24 小時 token → 查最近 N 天的活動 → 只留跑步（另抓每日靜止心率、每晚睡眠）
 → 用使用者自訂密碼加密（PBKDF2-SHA256 + AES-256-GCM）→ 寫出 runs.enc.json。
 App 在手機上用同一組密碼解密後合併（app.js 的 syncGarmin()）。
 
@@ -22,6 +22,7 @@ BASE = 'https://personal.connectapi.garmin.com'
 TOKEN_PATH = '/personalapitoken-service/personal-api/personal-api-key/token'
 SEARCH_PATH = '/activitylist-service/activities/search/activities'
 RHR_PATH = '/wellness-service/wellness/dailyHeartRate'     # 每日心率（含 restingHeartRate）
+SLEEP_PATH = '/sleep-service/sleep/dailySleepSummariesByDate'   # 多晚睡眠摘要（每晚一筆）
 ITER = 310_000            # PBKDF2 次數（OWASP 2023 建議 SHA-256 ≥ 310,000）
 DAYS = 14                 # 每次抓最近幾天
 TZ = timezone(timedelta(hours=8))   # 台灣時間
@@ -99,44 +100,37 @@ def fetch_rhr(s, token: str, end: date, days: int) -> list[dict]:
     return sorted(out, key=lambda x: x['date'])
 
 
-def key_paths(obj, prefix: str = '', depth: int = 3) -> list[str]:
-    """只列 JSON 欄位名稱（含巢狀，陣列取第一筆），不含任何數值。"""
-    if isinstance(obj, list):
-        return key_paths(obj[0], prefix + '[]', depth) if obj else [prefix + '[]']
-    if not isinstance(obj, dict) or depth <= 0:
-        return [prefix] if prefix else []
-    out = []
-    for k in sorted(obj):
-        p = f'{prefix}.{k}' if prefix else str(k)
-        v = obj[k]
-        out += key_paths(v, p, depth - 1) if isinstance(v, (dict, list)) and v else [p]
-    return out
+def to_sleep(j) -> dict | None:
+    """睡眠摘要的一晚 → {date, sec, deep, rem}（秒）；沒戴錶睡、沒有總睡眠時回傳 None。欄位已於 2026-12-14 實際同步確認。
+    calendarDate 照 Garmin Connect 的顯示習慣應是醒來那天（未逐筆驗證），App 直接照此日期歸週。"""
+    if not isinstance(j, dict) or len(str(j.get('calendarDate') or '')) < 10:
+        return None
+    sec = num(j.get('sleepTimeSeconds'))
+    if not sec or not 3600 <= sec <= 16 * 3600:      # 少於 1 小時（多半是小睡或資料不完整）或不合理時略過
+        return None
+    deep, rem = num(j.get('deepSleepSeconds')), num(j.get('remSleepSeconds'))
+    return {'date': str(j['calendarDate'])[:10], 'sec': round(sec), 'deep': round(deep) if deep is not None else None, 'rem': round(rem) if rem is not None else None}
 
 
-# 試抓睡眠：路徑出自 Garmin 官方範例。Actions 紀錄只印欄位名稱，不印數值；確認欄位後改成正式抓取。
-PROBES = [   # d = 今天（date 物件）；沒戴錶睡的那晚可能沒資料，所以今天、昨天都試
-    ('每晚睡眠（今天）', '/sleep-service/sleep/dailySleep', lambda d: {'date': d.isoformat()}),
-    ('每晚睡眠（昨天）', '/sleep-service/sleep/dailySleep', lambda d: {'date': (d - timedelta(days=1)).isoformat()}),
-    ('睡眠摘要（7 天）', '/sleep-service/sleep/dailySleepSummariesByDate', lambda d: {'startDate': (d - timedelta(days=6)).isoformat(), 'endDate': d.isoformat()}),
-]
+def fetch_sleep(s, token: str, end: date, days: int) -> list[dict]:
+    """最近 N 晚（含今天早上醒來的那一晚）的睡眠，一次呼叫。失敗時回傳空的，不影響跑步同步。"""
+    try:
+        r = s.get(BASE + SLEEP_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30,
+                  params={'startDate': (end - timedelta(days=days - 1)).isoformat(), 'endDate': end.isoformat()})
+        if r.status_code >= 400:
+            print(f'睡眠：HTTP {r.status_code}')
+            return []
+        j = r.json()
+        if isinstance(j, dict):
+            j = j.get('dailySleepSummaries') or j.get('data') or [j]
+        out = [x for x in (to_sleep(n) for n in (j or [])) if x]
+        return sorted({x['date']: x for x in out}.values(), key=lambda x: x['date'])
+    except Exception as e:
+        print(f'睡眠：失敗（{type(e).__name__}）')
+        return []
 
 
-def probe(s, token: str, day: date) -> None:
-    for name, path, params in PROBES:
-        try:
-            r = s.get(BASE + path, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30, params=params(day))
-            if r.status_code >= 400:
-                print(f'試抓 {name}：HTTP {r.status_code}')
-                continue
-            keys = key_paths(r.json())
-            hit = [k for k in keys if any(w in k.lower() for w in ('score', 'seconds', 'quality'))]
-            print(f'試抓 {name}：HTTP {r.status_code}，欄位 {len(keys)} 個，含 score／seconds／quality：{hit[:30] or "無"}')
-            print(f'  欄位：{keys[:120]}')
-        except Exception as e:   # 試抓失敗不影響跑步同步
-            print(f'試抓 {name}：失敗（{type(e).__name__}）')
-
-
-def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict]]:
+def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict], list[dict]]:
     import requests
     s = requests.Session()
     r = s.post(BASE + TOKEN_PATH, headers={'Accept': '*/*', 'Authorization': f'ApiKey {api_key}'}, timeout=30)
@@ -146,7 +140,7 @@ def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict]]:
     token = r.text.strip().strip('"')
     end = datetime.now(TZ).date()
     rhr = fetch_rhr(s, token, end, days)
-    probe(s, token, end)
+    sleep = fetch_sleep(s, token, end, days)
     out, start = [], 0
     while True:
         r = s.get(BASE + SEARCH_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30,
@@ -157,7 +151,7 @@ def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict]]:
             page = page.get('activityList') or page.get('activities') or []
         out += page
         if len(page) < 100 or start > 1000:
-            return out, rhr
+            return out, rhr, sleep
         start += 100
 
 
@@ -167,14 +161,14 @@ def main() -> None:
         fail('沒有設定 GitHub Secret GARMIN_PERSONAL_API_KEY')
     if len(pw) < 12:
         fail('GitHub Secret RUNPLAN_PASSPHRASE 沒設定或少於 12 個字元')
-    acts, rhr = fetch(key, DAYS)
+    acts, rhr, sleep = fetch(key, DAYS)
     runs = [x for x in (to_run(a) for a in acts if is_run(a)) if x]
     now = datetime.now(TZ).isoformat(timespec='seconds')
     # 欄位對照紀錄：只印欄位名稱與筆數，不印內容（Actions log 是公開的）
-    print(f'Garmin 活動 {len(acts)} 筆，跑步 {len(runs)} 筆，靜止心率 {len(rhr)} 天；欄位：{sorted(acts[0].keys())[:40] if acts else "-"}')
+    print(f'Garmin 活動 {len(acts)} 筆，跑步 {len(runs)} 筆，靜止心率 {len(rhr)} 天，睡眠 {len(sleep)} 晚；欄位：{sorted(acts[0].keys())[:40] if acts else "-"}')
     out = sys.argv[1] if len(sys.argv) > 1 else 'runs.enc.json'
     with open(out, 'w', encoding='utf-8') as f:
-        json.dump({**encrypt({'at': now, 'days': DAYS, 'runs': runs, 'rhr': rhr}, pw), 'at': now}, f)
+        json.dump({**encrypt({'at': now, 'days': DAYS, 'runs': runs, 'rhr': rhr, 'sleep': sleep}, pw), 'at': now}, f)
     print(f'已寫出 {out}')
 
 
