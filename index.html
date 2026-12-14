@@ -28,6 +28,8 @@
       <button class="icon-btn" id="nextWeek" aria-label="下一週"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
     </header>
 
+    <div class="card g-card" id="garminCard" hidden></div>
+
     <div class="card" id="fillCard" hidden></div>
 
     <div class="card" id="aiCard" hidden></div>
@@ -43,9 +45,6 @@
 
     <div class="card" id="ruleCard" hidden></div>
 
-    <button class="big-btn" id="btnImport">
-      <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>匯入 Garmin CSV
-    </button>
     <button class="big-btn" id="btnManual">
       <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>手動新增跑步
     </button>
@@ -61,8 +60,6 @@
     <button class="big-btn primary" id="btnReview">
       <svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.8L12 15.5l-1.8-4.7L5.5 9l4.7-1.4zM18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>AI 深入審視（每月或有狀況時）
     </button>
-    <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
-    <p class="hint center" id="importInfo"></p>
   </section>
 
   <!-- 全年 -->
@@ -108,6 +105,10 @@
       <button class="text-btn" id="btnSync">立即同步</button>
       <p class="hint" id="syncInfo"></p>
       <p class="hint">GitHub 每天 23:30、06:00 自動抓 Garmin 最近 14 天的跑步，加密後放到網路；打開 App 時自動下載，用這組密碼在手機上解密後匯入。密碼只存在這支手機，不會放進匯出的備份。設定方式見 README「Garmin 自動同步」。</p>
+      <button class="text-btn" id="btnImport">從 Garmin CSV 補匯入</button>
+      <input type="file" id="csvFile" accept=".csv,text/csv" hidden>
+      <p class="hint" id="importInfo"></p>
+      <p class="hint">備用：同步停了超過 14 天、要補更早的紀錄，或 Garmin key 到期時使用。電腦開 Garmin Connect 網頁 →「活動」→「所有活動」→ 右上角「匯出 CSV」。</p>
     </div>
     <div class="card">
       <div class="card-title">提醒</div>

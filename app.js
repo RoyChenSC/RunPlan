@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.7.0';
+const VERSION = '1.7.1';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -674,12 +674,37 @@ function toast(msg) {
   clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, 3200);
 }
 
+// 週標題下方：所看那週的「前一週」Garmin 同步紀錄摘要（沒有就不顯示）
+function renderGarminLast() {
+  const from = addDays(viewWeek, -7);
+  const g = actsIn(from).filter((a) => a.garmin);
+  const box = $('#garminCard');
+  box.hidden = !g.length;
+  if (!g.length) return;
+  const km = sumKm(g);
+  const ts = g.filter((a) => a.sec), sec = ts.reduce((x, a) => x + a.sec, 0), tkm = sumKm(ts);
+  const hs = g.filter((a) => a.hr), hw = hs.reduce((x, a) => x + (a.sec || 0), 0);
+  const hr = !hs.length ? 0 : Math.round(hw ? hs.reduce((x, a) => x + a.hr * (a.sec || 0), 0) / hw : hs.reduce((x, a) => x + a.hr, 0) / hs.length);
+  const mx = Math.max(0, ...g.map((a) => a.maxHr || 0));
+  const cell = (v, label, cls = '') => `<div><b class="${cls}">${v}</b><i>${label}</i></div>`;
+  box.innerHTML = `<div class="g-head"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 6l1-3h4l1 3M9 18l1 3h4l1-3M12 9.5V12l1.5 1.5"/></svg>上週 Garmin<span>${md(from)}–${md(addDays(from, 6))}</span></div>
+    <div class="g-grid">
+      ${cell(`${g.length}<small>次</small>`, '跑步')}
+      ${cell(`${r1(km)}<small>km</small>`, '總距離')}
+      ${cell(sec ? fmtTime(sec) : '—', '總時間')}
+      ${cell(sec && tkm ? `${fmtPace(sec / tkm)}<small>/km</small>` : '—', '平均配速')}
+      ${cell(hr ? `♥ ${hr}` : '—', '平均心率', 'hr')}
+      ${cell(mx ? `♥ ${mx}` : '—', '最高心率', 'hr')}
+    </div>`;
+}
+
 function renderWeek() {
   const w = weekOf(viewWeek);
   const s = data.set;
   $('#weekLabel').textContent = w ? `第 ${w.n} 週 · ${PHASES[w.phase]}` : (viewWeek < mondayOf(s.start) ? '計畫尚未開始' : '計畫已結束');
   const left = diffDays(todayKey(), s.race);
   $('#weekSub').textContent = `${md(viewWeek)}–${md(addDays(viewWeek, 6))}${w && w.recovery ? ' · 恢復週' : ''}${left >= 0 ? ` · 距比賽 ${left} 天` : ''}`;
+  renderGarminLast();
   $('#prevWeek').disabled = !PLAN.length || viewWeek <= PLAN[0].start;
   $('#nextWeek').disabled = !PLAN.length || viewWeek >= PLAN[PLAN.length - 1].start;
   const days = w ? daysOf(w) : Array.from({ length: 7 }, () => ({ type: 'rest', km: 0 }));
