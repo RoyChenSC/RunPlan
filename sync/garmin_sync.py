@@ -25,7 +25,6 @@ RHR_PATH = '/wellness-service/wellness/dailyHeartRate'     # 每日心率（含 
 SLEEP_PATH = '/sleep-service/sleep/dailySleepSummariesByDate'   # 多晚睡眠摘要（每晚一筆）
 ITER = 310_000            # PBKDF2 次數（OWASP 2023 建議 SHA-256 ≥ 310,000）
 DAYS = 14                 # 每次抓最近幾天
-MIN_WEAR_H = 6            # 靜止心率：當天戴錶至少幾小時才採用（使用者 2026-12-14 選定「只採用戴錶夠久的日子」）
 TZ = timezone(timedelta(hours=8))   # 台灣時間
 
 
@@ -75,56 +74,35 @@ def encrypt(obj: dict, passphrase: str) -> dict:
     return {'v': 1, 'kdf': 'PBKDF2-SHA256', 'iter': ITER, 'alg': 'AES-256-GCM', 'salt': b64(salt), 'iv': b64(iv), 'ct': b64(ct)}
 
 
-def wear_minutes(j) -> float:
-    """從當天的心率取樣（heartRateValues：[時間戳 ms, 心率] 陣列）估計戴錶分鐘數：有心率的取樣數 × 取樣間隔（中位數）。"""
-    if not isinstance(j, dict):
-        return 0
-    desc = {str(x.get('key')): x.get('index') for x in (j.get('heartRateValueDescriptors') or []) if isinstance(x, dict)}
-    ti, hi = desc.get('timestamp', 0), desc.get('heartrate', 1)
-    ts = sorted(num(v[ti]) for v in (j.get('heartRateValues') or [])
-                if isinstance(v, (list, tuple)) and len(v) > max(ti, hi) and num(v[ti]) and num(v[hi]))
-    if len(ts) < 2:
-        return 0
-    gaps = sorted(b - a for a, b in zip(ts, ts[1:]) if b > a)
-    if not gaps:
-        return 0
-    step = min(max(gaps[len(gaps) // 2] / 60000, 0.25), 15)    # 分鐘，限制在 15 秒～15 分
-    return len(ts) * step
-
-
-def to_rhr(day: str, j) -> dict | None:
-    """每日心率回應 → {date, rhr, wear}；沒有靜止心率、或戴錶不到 MIN_WEAR_H 小時時回傳 None。
-    Garmin 的靜止心率是一天內最低的 30 分鐘平均，只在跑步時戴錶會量到跑步前後的心率而偏高，所以戴錶太短的日子不採用。"""
+def to_rhr(day: str, j, slept: set[str]) -> dict | None:
+    """每日心率回應 → {date, rhr}；沒有靜止心率、或當天沒有戴錶睡覺（slept 沒有這個日期）時回傳 None。
+    Garmin 的靜止心率是一天內最低的 30 分鐘平均，沒戴錶睡、只在跑步時戴會偏高，所以使用者決定以戴錶睡覺的日子為準（2026-12-14）。
+    睡眠與每日心率都以 calendarDate 對應：醒來那天的睡眠落在當天的心率資料裡。"""
     if not isinstance(j, dict):
         return None
     rhr = num(j.get('restingHeartRate'))
-    if not rhr or not 25 <= rhr <= 150:
+    d = str(j.get('calendarDate') or day)[:10]
+    if not rhr or not 25 <= rhr <= 150 or d not in slept:
         return None
-    wear = wear_minutes(j)
-    if wear < MIN_WEAR_H * 60:
-        return None
-    return {'date': str(j.get('calendarDate') or day)[:10], 'rhr': round(rhr), 'wear': round(wear)}
+    return {'date': d, 'rhr': round(rhr)}
 
 
-def fetch_rhr(s, token: str, end: date, days: int) -> list[dict]:
-    """最近 N 天（不含今天，今天還沒算完）的靜止心率，只留戴錶夠久的日子。單日失敗略過，不影響跑步同步。"""
-    out, has, hours = [], 0, []
+def fetch_rhr(s, token: str, end: date, days: int, slept: set[str]) -> list[dict]:
+    """最近 N 天（不含今天，今天還沒算完）的靜止心率，只留有戴錶睡覺的日子。單日失敗略過，不影響跑步同步。"""
+    out, has = [], 0
     for i in range(1, days + 1):
         d = (end - timedelta(days=i)).isoformat()
         try:
             r = s.get(BASE + RHR_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30, params={'date': d})
             if r.status_code < 400:
                 j = r.json()
-                if isinstance(j, dict) and num(j.get('restingHeartRate')):
-                    has += 1
-                    hours.append(round(wear_minutes(j) / 60, 1))
-                x = to_rhr(d, j)
+                has += 1 if isinstance(j, dict) and num(j.get('restingHeartRate')) else 0
+                x = to_rhr(d, j, slept)
                 if x:
                     out.append(x)
         except Exception:
             pass
-    # 只印天數與戴錶時數（不印心率）
-    print(f'靜止心率：{days} 天中 {has} 天有值，戴錶滿 {MIN_WEAR_H} 小時 {len(out)} 天；有值那幾天的戴錶時數 {sorted(hours)}')
+    print(f'靜止心率：{days} 天中 {has} 天有值，有戴錶睡覺 {len(out)} 天（只採用這些）')   # 只印天數
     return sorted(out, key=lambda x: x['date'])
 
 
@@ -170,8 +148,8 @@ def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict], list[dict]]:
     r.raise_for_status()
     token = r.text.strip().strip('"')
     end = datetime.now(TZ).date()
-    rhr = fetch_rhr(s, token, end, days)
-    sleep = fetch_sleep(s, token, end, days)
+    sleep = fetch_sleep(s, token, end, days + 1)       # 多抓一晚，涵蓋靜止心率最早的那天
+    rhr = fetch_rhr(s, token, end, days, {x['date'] for x in sleep})
     out, start = [], 0
     while True:
         r = s.get(BASE + SEARCH_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30,

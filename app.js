@@ -464,7 +464,7 @@ function mergeRuns(runs) {
   return { add, rep };
 }
 // 每日靜止心率：同一天以最新同步為準，回傳有變動的天數。
-// win = [起, 迄]：這次雲端檢查過的日期範圍，範圍內雲端沒給的日子（戴錶不夠久）從手機刪除
+// win = [起, 迄]：這次雲端檢查過的日期範圍，範圍內雲端沒給的日子（沒戴錶睡）從手機刪除
 function mergeRhr(list, win) {
   let n = 0;
   if (!Array.isArray(win) || !isKey(win[0]) || !isKey(win[1])) return 0;   // 舊版雲端資料沒有過濾戴錶時數，不採用
