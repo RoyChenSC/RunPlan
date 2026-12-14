@@ -173,6 +173,46 @@ def fetch_profile(s, token: str) -> dict | None:
         return None
 
 
+PROBE_PATHS = [   # 2026-12-14 試抓：user-settings 回 404，找其他能拿到生日、身高、體重的端點（只印狀態與欄位名稱）
+    '/userprofile-service/userprofile/personal-information',
+    '/userprofile-service/userprofile/settings',
+    '/userprofile-service/userprofile/userProfileBase',
+    '/userprofile-service/socialProfile',
+    '/weight-service/weight/dateRange?startDate={d30}&endDate={d0}',
+    '/weight-service/weight/latest?date={d0}',
+    '/weight-service/weight/first',
+]
+
+
+def key_names(j, depth=0) -> str:
+    """只列欄位名稱（含一層巢狀），不印任何數值。"""
+    if isinstance(j, list):
+        return f'list[{len(j)}]' + (f' of {key_names(j[0], depth)}' if j else '')
+    if not isinstance(j, dict):
+        return type(j).__name__
+    parts = []
+    for k in sorted(j.keys())[:40]:
+        v = j[k]
+        parts.append(f'{k}{{{key_names(v, depth + 1)}}}' if depth == 0 and isinstance(v, (dict, list)) and v else k)
+    return '[' + ', '.join(parts) + ']'
+
+
+def probe_profile(s, token: str, end) -> None:
+    for path in PROBE_PATHS:
+        url = BASE + path.format(d0=end.isoformat(), d30=(end - timedelta(days=30)).isoformat())
+        try:
+            r = s.get(url, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30)
+            info = ''
+            if r.status_code < 400:
+                try:
+                    info = key_names(r.json())
+                except Exception:
+                    info = '（不是 JSON）'
+            print(f'試抓 {path.split("?")[0]}：HTTP {r.status_code} {info[:900]}')
+        except Exception as e:
+            print(f'試抓 {path.split("?")[0]}：失敗（{type(e).__name__}）')
+
+
 def to_sleep(j) -> dict | None:
     """睡眠摘要的一晚 → {date, sec, deep, rem}（秒）；沒戴錶睡、沒有總睡眠時回傳 None。欄位已於 2026-12-14 實際同步確認。
     calendarDate 照 Garmin Connect 的顯示習慣應是醒來那天（未逐筆驗證），App 直接照此日期歸週。"""
@@ -219,6 +259,8 @@ def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict], list[dict], 
     rhr = fetch_rhr(s, token, end, days, {x['date'] for x in sleep})
     zones = fetch_zones(s, token)
     profile = fetch_profile(s, token)
+    if not profile:
+        probe_profile(s, token, end)
     out, start = [], 0
     while True:
         r = s.get(BASE + SEARCH_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30,
