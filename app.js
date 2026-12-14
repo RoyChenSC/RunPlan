@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.9.0';
+const VERSION = '1.9.1';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {

@@ -4,8 +4,8 @@ name: Garmin 同步
 
 on:
   schedule:
-    - cron: '30 15 * * *'   # 台灣 23:30（晚上跑完）
-    - cron: '0 22 * * *'    # 台灣 06:00（補抓手錶較晚同步的紀錄）
+    - cron: '0 1 * * *'     # 台灣 09:00（抓昨晚的跑步與睡眠）
+    - cron: '0 14 * * *'    # 台灣 22:00
   workflow_dispatch:        # 可在 Actions 頁手動執行
 
 permissions:
