@@ -89,6 +89,14 @@ a.text-btn { display: inline-block; text-decoration: none; }
 .g-grid b small { font-size: 11px; font-weight: 600; color: var(--muted); margin-left: 1px; }
 .g-grid b.hr { color: var(--accent); }
 .g-grid i { display: block; font-style: normal; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.g-grid .g-rhr { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; text-align: left; padding: 10px 14px; }
+.g-rhr span { flex: 1; min-width: 0; }
+.g-rhr span i { margin: 0; font-size: 13px; font-weight: 700; color: var(--text); }
+.g-rhr span small { display: block; font-size: 11px; color: var(--muted); }
+.g-rhr em { font-style: normal; font-size: 15px; font-weight: 800; color: var(--muted); text-align: center; white-space: nowrap; }
+.g-rhr em small { display: block; font-size: 10.5px; font-weight: 500; color: var(--muted); }
+.g-rhr em.up { color: var(--accent); }
+.g-rhr em.down { color: var(--ok); }
 .today {
   border-radius: 24px; padding: 18px; margin-bottom: 14px; color: #fff;
   background: linear-gradient(135deg, var(--accent-2), var(--accent));

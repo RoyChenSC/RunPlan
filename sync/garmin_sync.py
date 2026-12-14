@@ -1,6 +1,6 @@
 """Garmin 跑步紀錄自動同步（由 GitHub Actions 每天執行）
 
-流程：Garmin Personal API key → 換 24 小時 token → 查最近 N 天的活動 → 只留跑步
+流程：Garmin Personal API key → 換 24 小時 token → 查最近 N 天的活動 → 只留跑步（另抓每日靜止心率）
 → 用使用者自訂密碼加密（PBKDF2-SHA256 + AES-256-GCM）→ 寫出 runs.enc.json。
 App 在手機上用同一組密碼解密後合併（app.js 的 syncGarmin()）。
 
@@ -21,6 +21,7 @@ from datetime import date, datetime, timedelta, timezone
 BASE = 'https://personal.connectapi.garmin.com'
 TOKEN_PATH = '/personalapitoken-service/personal-api/personal-api-key/token'
 SEARCH_PATH = '/activitylist-service/activities/search/activities'
+RHR_PATH = '/wellness-service/wellness/dailyHeartRate'     # 每日心率（含 restingHeartRate）
 ITER = 310_000            # PBKDF2 次數（OWASP 2023 建議 SHA-256 ≥ 310,000）
 DAYS = 14                 # 每次抓最近幾天
 TZ = timezone(timedelta(hours=8))   # 台灣時間
@@ -72,44 +73,33 @@ def encrypt(obj: dict, passphrase: str) -> dict:
     return {'v': 1, 'kdf': 'PBKDF2-SHA256', 'iter': ITER, 'alg': 'AES-256-GCM', 'salt': b64(salt), 'iv': b64(iv), 'ct': b64(ct)}
 
 
-def key_paths(obj, prefix: str = '', depth: int = 3) -> list[str]:
-    """只列 JSON 欄位名稱（含巢狀，陣列取第一筆），不含任何數值。"""
-    if isinstance(obj, list):
-        return key_paths(obj[0], prefix + '[]', depth) if obj else [prefix + '[]']
-    if not isinstance(obj, dict) or depth <= 0:
-        return [prefix] if prefix else []
+def to_rhr(day: str, j) -> dict | None:
+    """每日心率回應 → {date, rhr, avg7}；沒有靜止心率時回傳 None。欄位已於 2026-12-14 實際同步確認。"""
+    if not isinstance(j, dict):
+        return None
+    rhr, avg7 = num(j.get('restingHeartRate')), num(j.get('lastSevenDaysAvgRestingHeartRate'))
+    if not rhr or not 25 <= rhr <= 150:
+        return None
+    return {'date': str(j.get('calendarDate') or day)[:10], 'rhr': round(rhr), 'avg7': round(avg7) if avg7 else None}
+
+
+def fetch_rhr(s, token: str, end: date, days: int) -> list[dict]:
+    """最近 N 天（不含今天，今天還沒算完）的靜止心率。單日失敗略過，不影響跑步同步。"""
     out = []
-    for k in sorted(obj):
-        p = f'{prefix}.{k}' if prefix else str(k)
-        v = obj[k]
-        out += key_paths(v, p, depth - 1) if isinstance(v, (dict, list)) and v else [p]
-    return out
-
-
-# 試抓靜止心率：路徑出自 Garmin 官方範例（前兩個）與 python-garminconnect 文件（第三個）。只印欄位名稱，不印數值。
-PROBES = [
-    ('每日摘要', '/usersummary-service/v2/dailysummaries', lambda d: {'startDate': d, 'endDate': d}),
-    ('每日心率', '/wellness-service/wellness/dailyHeartRate', lambda d: {'date': d}),
-    ('心率統計', '/usersummary-service/stats/heartRate/daily/{d}/{d}', lambda d: None),
-]
-
-
-def probe(s, token: str, day: str) -> None:
-    for name, path, params in PROBES:
+    for i in range(1, days + 1):
+        d = (end - timedelta(days=i)).isoformat()
         try:
-            r = s.get(BASE + path.format(d=day), headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30, params=params(day))
-            if r.status_code >= 400:
-                print(f'試抓 {name}：HTTP {r.status_code}')
-                continue
-            keys = key_paths(r.json())
-            rest = [k for k in keys if 'rest' in k.lower()]
-            print(f'試抓 {name}：HTTP {r.status_code}，欄位 {len(keys)} 個，含 rest 的欄位：{rest or "無"}')
-            print(f'  欄位：{keys[:80]}')
-        except Exception as e:   # 試抓失敗不影響跑步同步
-            print(f'試抓 {name}：失敗（{type(e).__name__}）')
+            r = s.get(BASE + RHR_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30, params={'date': d})
+            if r.status_code < 400:
+                x = to_rhr(d, r.json())
+                if x:
+                    out.append(x)
+        except Exception:
+            pass
+    return sorted(out, key=lambda x: x['date'])
 
 
-def fetch(api_key: str, days: int) -> list[dict]:
+def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict]]:
     import requests
     s = requests.Session()
     r = s.post(BASE + TOKEN_PATH, headers={'Accept': '*/*', 'Authorization': f'ApiKey {api_key}'}, timeout=30)
@@ -118,7 +108,7 @@ def fetch(api_key: str, days: int) -> list[dict]:
     r.raise_for_status()
     token = r.text.strip().strip('"')
     end = datetime.now(TZ).date()
-    probe(s, token, (end - timedelta(days=1)).isoformat())
+    rhr = fetch_rhr(s, token, end, days)
     out, start = [], 0
     while True:
         r = s.get(BASE + SEARCH_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30,
@@ -129,7 +119,7 @@ def fetch(api_key: str, days: int) -> list[dict]:
             page = page.get('activityList') or page.get('activities') or []
         out += page
         if len(page) < 100 or start > 1000:
-            return out
+            return out, rhr
         start += 100
 
 
@@ -139,14 +129,14 @@ def main() -> None:
         fail('沒有設定 GitHub Secret GARMIN_PERSONAL_API_KEY')
     if len(pw) < 12:
         fail('GitHub Secret RUNPLAN_PASSPHRASE 沒設定或少於 12 個字元')
-    acts = fetch(key, DAYS)
+    acts, rhr = fetch(key, DAYS)
     runs = [x for x in (to_run(a) for a in acts if is_run(a)) if x]
     now = datetime.now(TZ).isoformat(timespec='seconds')
     # 欄位對照紀錄：只印欄位名稱與筆數，不印內容（Actions log 是公開的）
-    print(f'Garmin 活動 {len(acts)} 筆，跑步 {len(runs)} 筆；欄位：{sorted(acts[0].keys())[:40] if acts else "-"}')
+    print(f'Garmin 活動 {len(acts)} 筆，跑步 {len(runs)} 筆，靜止心率 {len(rhr)} 天；欄位：{sorted(acts[0].keys())[:40] if acts else "-"}')
     out = sys.argv[1] if len(sys.argv) > 1 else 'runs.enc.json'
     with open(out, 'w', encoding='utf-8') as f:
-        json.dump({**encrypt({'at': now, 'days': DAYS, 'runs': runs}, pw), 'at': now}, f)
+        json.dump({**encrypt({'at': now, 'days': DAYS, 'runs': runs, 'rhr': rhr}, pw), 'at': now}, f)
     print(f'已寫出 {out}')
 
 
