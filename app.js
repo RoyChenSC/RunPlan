@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.5.0';
+const VERSION = '1.7.0';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -56,6 +56,7 @@ function blank() {
     body: {},        // 每週身體狀況：{ 週一日期: 0 正常／1 有點痠痛／2 疼痛 }
     rule: {},        // 每週規則檢查的處理：{ 被檢查週的週一: 'applied' | 'skipped' }
     miss: {},        // 使用者按「沒跑」的日子：{ 日期: true }（列入上週檢查）
+    sync: { pass: '', at: '', checked: 0 },   // Garmin 自動同步：解密密碼（只存在這支手機）、資料產生時間、上次檢查時間
     aiSkip: {},      // 週一 17:00「AI 分析時間」卡片按了「這週不用」：{ 被審視週的週一: true }
   };
 }
@@ -69,7 +70,7 @@ function load() {
     if ((d.ver || 1) < 2) { if (set.start === '2026-12-14') set.start = b.set.start; if (d.set && d.set.recovWeeks == null) set.recovWeeks = b.set.recovWeeks; }
     return {
       ...b, ...d, ver: 2, set,
-      acts: Array.isArray(d.acts) ? d.acts : [], over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {}, miss: d.miss || {}, aiSkip: d.aiSkip || {},
+      acts: Array.isArray(d.acts) ? d.acts : [], over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {}, miss: d.miss || {}, aiSkip: d.aiSkip || {}, sync: { ...b.sync, ...(d.sync || {}) },
     };
   } catch (e) { return blank(); }
 }
@@ -359,7 +360,7 @@ function importCSV(text) {
     if (!dt || km == null || km <= 0 || km > 300) { skip++; continue; }
     const sec = map.time != null ? parseTime(r[map.time]) : null;
     const id = `${dt.date} ${dt.hm}|${r1(km)}`;
-    if (seen.has(id)) { dup++; continue; }
+    if (seen.has(id) || data.acts.some((a) => a.garmin && a.date === dt.date && Math.abs(a.km - km) <= .15)) { dup++; continue; }
     seen.add(id);
     // 同一天、距離相差 0.5 km 內的手動紀錄，用 Garmin 的資料取代（避免重複計算）
     const mi = data.acts.findIndex((a) => a.manual && a.date === dt.date && Math.abs(a.km - km) <= .5);
@@ -421,7 +422,71 @@ function markDay(k, done) {
   save();
   return true;
 }
+// 已過的跑步日（不含今天）卻沒有紀錄、也沒按「沒跑」的日子
+function unrecorded(from, to) {
+  const out = [], y = addDays(todayKey(), -1);
+  for (let k = from; k <= to && k <= y; k = addDays(k, 1)) {
+    const w = weekOf(k);
+    if (!w || k < data.set.start) continue;
+    const d = daysOf(w)[dayIdx(k)];
+    if (d.type !== 'rest' && +d.km > 0 && !actsOn(k).length && !data.miss[k]) out.push(k);
+  }
+  return out;
+}
 const missIn = (start) => Array.from({ length: 7 }, (_, i) => addDays(start, i)).filter((k) => data.miss[k] && !actsOn(k).length);
+
+// ---------- Garmin 自動同步（GitHub Actions 每天抓 Garmin、加密後放 garmin-data 分支；見 sync/garmin_sync.py） ----------
+const SYNC_URL = 'https://raw.githubusercontent.com/RoyChenSC/RunPlan/garmin-data/runs.enc.json';
+const b64bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function decryptRuns(env, pass) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64bytes(env.salt), iterations: env.iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64bytes(env.iv) }, key, b64bytes(env.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+// 合併規則同 CSV 匯入：已有（含 CSV 匯入的同一筆）或使用者刪過的略過；同一天距離相差 0.5 km 內的手動紀錄改用 Garmin 數據
+function mergeRuns(runs) {
+  let add = 0, rep = 0;
+  const seen = new Set([...data.acts.map((a) => a.id), ...data.gone]);
+  for (const r of runs) {
+    if (!r || !isKey(r.date) || !(+r.km > 0) || seen.has(r.id)) continue;
+    if (data.acts.some((a) => !a.manual && a.date === r.date && Math.abs(a.km - r.km) <= .15)) continue;
+    seen.add(r.id);
+    const mi = data.acts.findIndex((a) => a.manual && a.date === r.date && Math.abs(a.km - r.km) <= .5);
+    if (mi >= 0) { data.acts.splice(mi, 1); rep++; }
+    data.acts.push({ id: r.id, date: r.date, km: +r.km, sec: r.sec || null, hr: r.hr || null, maxHr: r.maxHr || null, title: String(r.title || '').slice(0, 60), kind: String(r.kind || '跑步').slice(0, 30), garmin: true });
+    delete data.miss[r.date];
+    add++;
+  }
+  data.acts.sort((a, b) => (a.id < b.id ? -1 : 1));
+  return { add, rep };
+}
+let syncing = false;
+async function syncGarmin(manual = false) {
+  if (!data.sync.pass || syncing) return manual ? { error: '請先輸入同步密碼' } : null;
+  if (!manual && Date.now() - (data.sync.checked || 0) < 30 * 60000) return null;   // 自動同步每 30 分鐘最多一次
+  syncing = true;
+  try {
+    const res = await fetch(`${SYNC_URL}?t=${Date.now()}`, { cache: 'no-store' });
+    if (res.status === 404) return { error: '雲端還沒有同步資料（GitHub Actions 尚未成功執行過）' };
+    if (!res.ok) return { error: `下載失敗（HTTP ${res.status}）` };
+    const env = await res.json();
+    let obj;
+    try { obj = await decryptRuns(env, data.sync.pass); } catch (e) { return { error: '解密失敗：密碼和 GitHub 上設定的 RUNPLAN_PASSPHRASE 不一樣' }; }
+    const r = mergeRuns(Array.isArray(obj.runs) ? obj.runs : []);
+    data.sync.at = obj.at || env.at || ''; data.sync.checked = Date.now();
+    save();
+    return r;
+  } catch (e) {
+    return { error: '無法連線，稍後再試' };
+  } finally { syncing = false; }
+}
+const syncStale = () => !!data.sync.pass && (!data.sync.at || Date.now() - new Date(data.sync.at).getTime() > 3 * 86400000);
+async function autoSync() {
+  const r = await syncGarmin();
+  if (r && !r.error && (r.add || r.rep)) { renderAll(); toast(`Garmin 自動同步：新增 ${r.add} 筆${r.rep ? `（${r.rep} 筆照課表紀錄換成實際數據）` : ''}`); }
+  else if (r) renderSet();
+}
 
 // ---------- AI 審視 ----------
 // 調整的週是「本週」（週一～週四審視上週時）還是「下週」
@@ -463,6 +528,8 @@ function buildPrompt(rv, next, feel) {
   const acts = actsIn(rv);
   if (!acts.length) lines.push('| （本週沒有匯入的跑步紀錄） | | | | | |');
   acts.forEach((a) => lines.push(`| ${a.date}（${DAYN[dayIdx(a.date)]}）${a.manual ? '手動' : ''} | ${r1(a.km)} | ${a.sec ? fmtTime(a.sec) : '-'} | ${a.sec ? fmtPace(a.sec / a.km) : '-'} | ${a.hr || '-'} | ${a.maxHr || '-'} |`));
+  const un = unrecorded(rv, addDays(rv, 6));
+  if (un.length) lines.push('', `未記錄（不確定有沒有跑）：${un.map((k) => `${k}（${DAYN[dayIdx(k)]}）`).join('、')}`);
   const ms = missIn(rv);
   if (ms.length) lines.push('', `標記沒跑：${ms.map((k) => `${k}（${DAYN[dayIdx(k)]}）`).join('、')}`);
   if (w) { lines.push('', '## 本週原本的課表'); daysOf(w).forEach((d, i) => lines.push(`- 週${DAYN[i]}：${dayLine(d, addDays(rv, i))}`)); }
@@ -633,7 +700,21 @@ function renderWeek() {
   if (o) $('#weekNote').innerHTML = `<span class="badge ai">${o.src === 'rule' ? '規則調整' : 'AI 調整'}</span> ${esc(o.note || '本週課表已依審視調整')}`;
   renderRule();
   renderAi();
+  renderFill();
   renderDay(days[dayIdx(selDay)], selDay);
+}
+
+// 本週頁最上方「補記」卡片：近 7 天已過的跑步日還沒記錄時列出，一鍵按完成或沒跑
+function renderFill() {
+  const box = $('#fillCard'), t = todayKey();
+  const ks = viewWeek === mondayOf(t) ? unrecorded(addDays(t, -7), addDays(t, -1)) : [];
+  box.hidden = !ks.length;
+  if (!ks.length) return;
+  box.innerHTML = `<div class="card-title">還沒記錄的跑步（${ks.length} 天）</div>
+    ${syncStale() ? '<p class="warn">⚠ Garmin 自動同步超過 3 天沒更新（見設定頁）。</p>' : ''}
+    <p class="hint">有跑按「完成」（照課表距離，之後匯入 Garmin 會換成實際數據），沒跑按「沒跑」。週一的上週檢查與 AI 分析會用到。</p>
+    ${ks.map((k) => { const d = daysOf(weekOf(k))[dayIdx(k)]; return `<div class="fill-row"><span>週${DAYN[dayIdx(k)]} ${md(k)} · ${TYPES[d.type]} ${amt(d)}</span>
+      <button class="text-btn" data-fill="done" data-k="${k}">✓ 完成</button><button class="text-btn muted" data-fill="miss" data-k="${k}">沒跑</button></div>`; }).join('')}`;
 }
 
 // 本週頁的「AI 分析時間」卡片：每週一 17:00 起到週四顯示，審視上週、調整本週；套用 AI 回覆或按「這週不用」後隱藏
@@ -648,7 +729,9 @@ function renderAi() {
   const box = $('#aiCard'), r = viewWeek === mondayOf(todayKey()) ? aiDue() : null;
   box.hidden = !r;
   if (!r) return;
+  const un = unrecorded(r.rv, addDays(r.rv, 6));
   box.innerHTML = `<div class="card-title">AI 分析時間（${md(r.rv)}–${md(addDays(r.rv, 6))}）</div>
+    ${un.length ? `<p class="warn">⚠ 上週還有 ${un.length} 天沒記錄，請先在上方補記，分析才準確。</p>` : ''}
     <p class="hint">1. 分享給 Claude → 2. 在 Claude 複製回覆 → 3. 回來按「貼上回覆」，確認後套用到本週。</p>
     <div class="btn-row"><button class="big-btn primary" data-ai="share">${navigator.share ? '分享給 Claude 分析' : '複製給 Claude 分析'}</button></div>
     <div class="btn-row"><button class="big-btn" data-ai="paste">貼上 Claude 的回覆</button></div>
@@ -665,6 +748,8 @@ function renderRule() {
   const st = data.rule[rv];
   const head = `<div class="card-title">上週檢查（${md(rv)}–${md(addDays(rv, 6))}）</div>`;
   if (r.ai) { box.innerHTML = `${head}<p class="hint">本週已由 AI 審視調整，不再套用規則。</p>`; return; }
+  const un = unrecorded(rv, addDays(rv, 6));
+  const fill = un.length ? `<p class="warn">⚠ 上週還有 ${un.length} 天沒記錄（${un.map((k) => `週${DAYN[dayIdx(k)]}`).join('、')}），請先在上方補記，建議才準確。</p>` : '';
   const seg = `<div class="seg" role="group" aria-label="上週身體狀況"><span>身體狀況</span>${BODY.map((b, i) => `<button class="${r.body === i ? 'on' : ''}" data-body="${i}">${b}</button>`).join('')}</div>`;
   const sum = `<p class="rule-sum">完成 ${r1(r.A)} / ${r1(r.P)} km${r.P ? `（${Math.round(r.c * 100)}%）` : ''}${r.avgHr ? ` · 輕鬆跑平均心率 ${r.avgHr}` : ''}</p>`;
   let body;
@@ -674,7 +759,7 @@ function renderRule() {
   else body = `${r.reasons.map((x) => `<p class="warn">⚠ ${esc(x)}</p>`).join('')}${cmpHtml(r.old, r.days)}
     <div class="btn-row end"><button class="text-btn muted" data-rule="skip">略過</button><button class="text-btn" data-rule="apply">套用到本週</button></div>`;
   const deep = r.deep && st !== 'applied' ? '<p class="hint">建議這週再用下方「AI 深入審視」請 Claude 看一次。</p>' : '';
-  box.innerHTML = head + sum + seg + body + deep;
+  box.innerHTML = head + fill + sum + seg + body + deep;
 }
 
 function renderDay(d, k) {
@@ -728,6 +813,9 @@ function renderSet() {
   $('#sRecov').value = String(s.recovWeeks);
   const P = paces(todayKey());
   $('#paceInfo').textContent = `估計全馬 ${P.pred ? fmtTime(P.pred) : '—'}（${fmtPace(P.curMP)}/km）→ 目標 ${fmtPace(P.goalMP)}/km。配速跑會從目前實力逐週過渡到目標；檢驗後更新成績即可。輕鬆跑與 LSD：${zoneTxt()}${+s.z2Lo && +s.z2Hi ? '' : '（請填手錶的 Zone 2 數字）'}`;
+  $('#syncPass').value = data.sync.pass;
+  const st = !data.sync.pass ? '尚未設定。' : data.sync.at ? `雲端資料時間：${data.sync.at.slice(0, 16).replace('T', ' ')}${syncStale() ? '（⚠ 超過 3 天沒更新，請到 GitHub Actions 看是否失敗或 Garmin API key 過期）' : ''}` : '已設定密碼，尚未成功同步。';
+  $('#syncInfo').textContent = st;
   $('#dataInfo').textContent = `已匯入 ${data.acts.length} 筆跑步，${Object.keys(data.over).length} 週經 AI 或規則調整。`;
   $('#verLine').textContent = `跑步計畫 v${VERSION}`;
 }
@@ -875,6 +963,12 @@ function bind() {
     });
   }
 
+  $('#fillCard').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fill]');
+    if (!b || !markDay(b.dataset.k, b.dataset.fill === 'done')) return;
+    renderAll(); toast(b.dataset.fill === 'done' ? `已記錄 ${md(b.dataset.k)} 完成` : `已記錄 ${md(b.dataset.k)} 沒跑`);
+  });
+
   // 週一 17:00「AI 分析時間」卡片：分享／複製摘要、貼上回覆（沿用 AI 深入審視視窗檢查與套用）
   $('#aiCard').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-ai]');
@@ -919,8 +1013,16 @@ function bind() {
       save(); renderAll(); toast('已儲存');
     });
   }
+  $('#syncPass').addEventListener('change', (e) => { data.sync.pass = e.target.value; data.sync.checked = 0; save(); renderSet(); });
+  $('#btnSync').addEventListener('click', async () => {
+    data.sync.pass = $('#syncPass').value; save();
+    $('#syncInfo').textContent = '同步中…';
+    const r = await syncGarmin(true);
+    renderAll();
+    toast(r.error || `同步完成：新增 ${r.add} 筆${r.rep ? `，${r.rep} 筆照課表紀錄換成實際數據` : ''}`);
+  });
   $('#btnExport').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ ...data, sync: { ...data.sync, pass: '' } }, null, 1)], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `跑步計畫備份_${todayKey()}.json`; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   });
@@ -944,6 +1046,7 @@ function bind() {
 bind();
 renderAll();
 // App 一直開著或從背景切回來時，重新判斷「AI 分析時間」卡片（例如週一過了 17:00）
-document.addEventListener('visibilitychange', () => { if (!document.hidden) renderAll(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { renderAll(); autoSync(); } });
+autoSync();
 setInterval(() => { if (!document.hidden) renderAi(); }, 60000);
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

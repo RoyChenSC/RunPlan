@@ -1,0 +1,43 @@
+# Garmin 跑步紀錄自動同步：每天抓最近 14 天的跑步，加密後放到 garmin-data 分支（只留最新一份）
+# 需要的 Secrets：GARMIN_PERSONAL_API_KEY、RUNPLAN_PASSPHRASE（Settings → Secrets and variables → Actions）
+name: Garmin 同步
+
+on:
+  schedule:
+    - cron: '30 15 * * *'   # 台灣 23:30（晚上跑完）
+    - cron: '0 22 * * *'    # 台灣 06:00（補抓手錶較晚同步的紀錄）
+  workflow_dispatch:        # 可在 Actions 頁手動執行
+
+permissions:
+  contents: write
+
+concurrency:
+  group: garmin-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: pip install -r sync/requirements.txt
+      - name: 抓 Garmin 並加密
+        env:
+          GARMIN_PERSONAL_API_KEY: ${{ secrets.GARMIN_PERSONAL_API_KEY }}
+          RUNPLAN_PASSPHRASE: ${{ secrets.RUNPLAN_PASSPHRASE }}
+        run: |
+          mkdir -p out
+          python sync/garmin_sync.py out/runs.enc.json
+      - name: 推到 garmin-data 分支（覆蓋，不留歷史）
+        run: |
+          cd out
+          git init -q -b garmin-data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add runs.enc.json
+          git commit -q -m "Garmin 同步 $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" garmin-data

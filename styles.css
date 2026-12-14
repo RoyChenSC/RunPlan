@@ -196,3 +196,7 @@ details > textarea { margin-top: 8px; }
 .today .d-mark button[data-mark="done"] { background: rgba(255, 255, 255, .92); color: var(--accent); }
 .today .d-mark button:active { opacity: .7; }
 .today .d-done .undo { color: #fff; margin-left: 8px; text-decoration: underline; }
+.fill-row { display: flex; align-items: center; gap: 14px; padding: 8px 0; border-top: 1px solid var(--line, rgba(0,0,0,.06)); font-size: 15px; }
+.fill-row span { flex: 1; min-width: 0; }
+.fill-row .text-btn { flex: none; }
+.kv input[type=password] { width: 170px; }
