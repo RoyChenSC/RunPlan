@@ -99,6 +99,43 @@ def fetch_rhr(s, token: str, end: date, days: int) -> list[dict]:
     return sorted(out, key=lambda x: x['date'])
 
 
+def key_paths(obj, prefix: str = '', depth: int = 3) -> list[str]:
+    """只列 JSON 欄位名稱（含巢狀，陣列取第一筆），不含任何數值。"""
+    if isinstance(obj, list):
+        return key_paths(obj[0], prefix + '[]', depth) if obj else [prefix + '[]']
+    if not isinstance(obj, dict) or depth <= 0:
+        return [prefix] if prefix else []
+    out = []
+    for k in sorted(obj):
+        p = f'{prefix}.{k}' if prefix else str(k)
+        v = obj[k]
+        out += key_paths(v, p, depth - 1) if isinstance(v, (dict, list)) and v else [p]
+    return out
+
+
+# 試抓睡眠：路徑出自 Garmin 官方範例。Actions 紀錄只印欄位名稱，不印數值；確認欄位後改成正式抓取。
+PROBES = [   # d = 今天（date 物件）；沒戴錶睡的那晚可能沒資料，所以今天、昨天都試
+    ('每晚睡眠（今天）', '/sleep-service/sleep/dailySleep', lambda d: {'date': d.isoformat()}),
+    ('每晚睡眠（昨天）', '/sleep-service/sleep/dailySleep', lambda d: {'date': (d - timedelta(days=1)).isoformat()}),
+    ('睡眠摘要（7 天）', '/sleep-service/sleep/dailySleepSummariesByDate', lambda d: {'startDate': (d - timedelta(days=6)).isoformat(), 'endDate': d.isoformat()}),
+]
+
+
+def probe(s, token: str, day: date) -> None:
+    for name, path, params in PROBES:
+        try:
+            r = s.get(BASE + path, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30, params=params(day))
+            if r.status_code >= 400:
+                print(f'試抓 {name}：HTTP {r.status_code}')
+                continue
+            keys = key_paths(r.json())
+            hit = [k for k in keys if any(w in k.lower() for w in ('score', 'seconds', 'quality'))]
+            print(f'試抓 {name}：HTTP {r.status_code}，欄位 {len(keys)} 個，含 score／seconds／quality：{hit[:30] or "無"}')
+            print(f'  欄位：{keys[:120]}')
+        except Exception as e:   # 試抓失敗不影響跑步同步
+            print(f'試抓 {name}：失敗（{type(e).__name__}）')
+
+
 def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict]]:
     import requests
     s = requests.Session()
@@ -109,6 +146,7 @@ def fetch(api_key: str, days: int) -> tuple[list[dict], list[dict]]:
     token = r.text.strip().strip('"')
     end = datetime.now(TZ).date()
     rhr = fetch_rhr(s, token, end, days)
+    probe(s, token, end)
     out, start = [], 0
     while True:
         r = s.get(BASE + SEARCH_PATH, headers={'Authorization': f'Bearer {token}', 'Accept': 'application/json'}, timeout=30,
