@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.9.1';
+const VERSION = '1.9.2';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -42,7 +42,7 @@ const r1 = (x) => Math.round(x * 10) / 10;
 // ---------- 資料 ----------
 function blank() {
   return {
-    ver: 2,
+    ver: 3,
     set: {
       start: '2026-12-09', race: '2027-12-01', goal: '4:00:00', startKm: 25, recovWeeks: 2,
       recentDist: 42.195, recentTime: '', recentDate: '',
@@ -71,8 +71,8 @@ function load() {
     // v1.1.0：使用者決定 12/09 開始並先做 2 週賽後恢復；舊版預設的開始日 12/14 一併改掉
     if ((d.ver || 1) < 2) { if (set.start === '2026-12-14') set.start = b.set.start; if (d.set && d.set.recovWeeks == null) set.recovWeeks = b.set.recovWeeks; }
     return {
-      ...b, ...d, ver: 2, set,
-      acts: Array.isArray(d.acts) ? d.acts.filter((a) => !a.plan) : [], /* v1.8.0：取消「完成課表」，舊的照課表紀錄移除，以 Garmin 為主 */ over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {}, miss: d.miss || {}, aiSkip: d.aiSkip || {}, rhr: d.rhr || {}, sleep: d.sleep || {}, sync: { ...b.sync, ...(d.sync || {}) },
+      ...b, ...d, ver: 3, set,
+      acts: Array.isArray(d.acts) ? d.acts.filter((a) => !a.plan) : [], /* v1.8.0：取消「完成課表」，舊的照課表紀錄移除，以 Garmin 為主 */ over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {}, miss: d.miss || {}, aiSkip: d.aiSkip || {}, rhr: (d.ver || 1) < 3 ? {} : d.rhr || {}, /* v1.9.2：舊的靜止心率沒過濾戴錶時數，清掉 */ sleep: d.sleep || {}, sync: { ...b.sync, ...(d.sync || {}) },
     };
   } catch (e) { return blank(); }
 }
@@ -463,9 +463,15 @@ function mergeRuns(runs) {
   data.acts.sort((a, b) => (a.id < b.id ? -1 : 1));
   return { add, rep };
 }
-// 每日靜止心率：同一天以最新同步為準，回傳有變動的天數
-function mergeRhr(list) {
+// 每日靜止心率：同一天以最新同步為準，回傳有變動的天數。
+// win = [起, 迄]：這次雲端檢查過的日期範圍，範圍內雲端沒給的日子（戴錶不夠久）從手機刪除
+function mergeRhr(list, win) {
   let n = 0;
+  if (!Array.isArray(win) || !isKey(win[0]) || !isKey(win[1])) return 0;   // 舊版雲端資料沒有過濾戴錶時數，不採用
+  {
+    const keep = new Set(list.map((x) => x && x.date));
+    for (const k of Object.keys(data.rhr)) if (k >= win[0] && k <= win[1] && !keep.has(k)) { delete data.rhr[k]; n++; }
+  }
   for (const x of list) {
     const v = Math.round(+(x && x.rhr));
     if (!x || !isKey(x.date) || !(v >= 25 && v <= 150) || data.rhr[x.date] === v) continue;
@@ -499,7 +505,7 @@ async function syncGarmin(manual = false) {
     let obj;
     try { obj = await decryptRuns(env, data.sync.pass); } catch (e) { return { error: '解密失敗：密碼和 GitHub 上設定的 RUNPLAN_PASSPHRASE 不一樣' }; }
     const r = mergeRuns(Array.isArray(obj.runs) ? obj.runs : []);
-    r.rhr = mergeRhr(Array.isArray(obj.rhr) ? obj.rhr : []) + mergeSleep(Array.isArray(obj.sleep) ? obj.sleep : []);
+    r.rhr = mergeRhr(Array.isArray(obj.rhr) ? obj.rhr : [], obj.rhrWin) +mergeSleep(Array.isArray(obj.sleep) ? obj.sleep : []);
     data.sync.at = obj.at || env.at || ''; data.sync.checked = Date.now();
     save();
     return r;
