@@ -123,7 +123,10 @@ def fetch_sleep(s, token: str, end: date, days: int) -> list[dict]:
         j = r.json()
         if isinstance(j, dict):
             j = j.get('dailySleepSummaries') or j.get('data') or [j]
-        out = [x for x in (to_sleep(n) for n in (j or [])) if x]
+        j = j or []
+        out = [x for x in (to_sleep(n) for n in j) if x]
+        has = sum(1 for n in j if isinstance(n, dict) and num(n.get('sleepTimeSeconds')))
+        print(f'睡眠：回傳 {len(j)} 筆，有總睡眠 {has} 筆，採用 {len(out)} 晚')   # 只印筆數
         return sorted({x['date']: x for x in out}.values(), key=lambda x: x['date'])
     except Exception as e:
         print(f'睡眠：失敗（{type(e).__name__}）')
