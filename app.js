@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.9.2';
+const VERSION = '1.9.3';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -582,11 +582,22 @@ function buildPrompt(rv, next, feel) {
   if (ms.length) lines.push('', `標記沒跑：${ms.map((k) => `${k}（${DAYN[dayIdx(k)]}）`).join('、')}`);
   const rec = recoveryLines(rv);
   if (rec.length) lines.push('', '## 恢復指標（Garmin 自動同步；沒戴錶的日子沒有資料，不代表數值差）', ...rec);
-  if (w) { lines.push('', '## 本週原本的課表'); daysOf(w).forEach((d, i) => lines.push(`- 週${DAYN[i]}：${dayLine(d, addDays(rv, i))}`)); }
+  // 已被 AI 或規則調整過的週要標明，並附原始計畫，避免 AI 把調整後的版本當成原始計畫而重複減量
+  const adj = (k) => { const o = data.over[k]; return o ? (o.src === 'rule' ? '規則檢查' : 'AI 審視') : ''; };
+  const origLine = (pw) => `原始計畫（合計 ${r1(kmOfDays(pw.days))} km）：${pw.days.map((d, i) => `週${DAYN[i]} ${d.type === 'rest' ? '休' : `${SHORT[d.type] || d.type} ${amt(d)}`}`).join('、')}`;
+  if (w) {
+    lines.push('', adj(rv) ? `## 本週課表（已依${adj(rv)}調整過，合計 ${r1(kmOfDays(daysOf(w)))} km）` : '## 本週原本的課表');
+    daysOf(w).forEach((d, i) => lines.push(`- 週${DAYN[i]}：${dayLine(d, addDays(rv, i))}`));
+    if (adj(rv)) lines.push(origLine(w));
+  }
   lines.push('', '## 我這週的感受', `身體狀況：${BODY[+(data.body[rv] || 0)]}`, feel && feel.trim() ? feel.trim() : '（未填其他感受）', '');
   if (wn) {
-    lines.push(`## 原訂下週課表（${next} 起，第 ${wn.n} 週，${PHASES[wn.phase]}${wn.recovery ? '，恢復週' : ''}，合計 ${r1(kmOfDays(daysOf(wn)))} km）`);
+    const head = `${next} 起，第 ${wn.n} 週，${PHASES[wn.phase]}${wn.recovery ? '，恢復週' : ''}`;
+    lines.push(adj(next)
+      ? `## 目前下週課表（${head}，已依${adj(next)}調整過，合計 ${r1(kmOfDays(daysOf(wn)))} km）`
+      : `## 原訂下週課表（${head}，合計 ${r1(kmOfDays(daysOf(wn)))} km）`);
     daysOf(wn).forEach((d, i) => lines.push(`- 週${DAYN[i]}：${dayLine(d, addDays(next, i))}`));
+    if (adj(next)) lines.push(origLine(wn), '這週已經調整過一次：請以上面「目前」的課表為基準重新評估，不要在已減量的版本上重複減量；若維持目前課表就原樣回傳。');
   }
   lines.push('', '## 請這樣回覆',
     '1. 簡短評估這週（3–5 點，用繁體中文）。',
