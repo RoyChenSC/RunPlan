@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.11.0';
+const VERSION = '1.12.0';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -161,6 +161,7 @@ function buildPlan() {
       let km, recovery = false;
       if (ph === 'recov') {
         km = 0;                                          // 以分鐘排，週跑量最後由每天加總
+        prevKm = RECOV_MIN[Math.min(j, RECOV_MIN.length - 1)].reduce((x, m) => x + m, 0) / 8;   // 基礎期從恢復週的跑量起算、每週約 +10%（2026-12-14 修正：原本直接跳到起始週跑量）
       } else if (ph === 'taper') {
         km = (peakKm || 60) * [.75, .6, .45][j + (3 - len)];
       } else {
@@ -176,9 +177,12 @@ function buildPlan() {
     }
   }
   // 每週的 7 天
-  let lsdHist = [];
+  let lsdHist = [], prevAct = 0;
   for (const w of weeks) {
     w.days = weekDays(w, weeks, lsdHist, share[w.phase]);
+    // 實際排出來的週跑量不超過上一個一般週的 +10%（+1 km）：各課有最低距離，加總常比目標多（2026-12-14 修正）
+    if (prevAct && !['recov', 'taper'].includes(w.phase)) capWeek(w.days, w.recovery ? prevAct * .8 : prevAct * 1.1 + 1);   // 恢復週不超過上一般週的 80%
+    if (!w.recovery && w.phase !== 'taper') prevAct = kmOfDays(w.days);
     const lsd = Math.max(0, ...w.days.filter((d) => d.type === 'lsd' || d.type === 'test').map((d) => d.km));
     lsdHist.push(lsd);
   }
@@ -187,6 +191,16 @@ function buildPlan() {
   if (weeks[0]) for (let d = 0; d < dayIdx(s.start); d++) weeks[0].days[d] = { type: 'rest', km: 0 };
   for (const w of weeks) w.planKm = w.days.reduce((x, d) => x + (d.km || 0), 0);
   return weeks;
+}
+
+// 超過上限時依序：輕鬆跑減到 4 km → 拿掉週六輕鬆跑 → LSD 減到 8 km；強度課不動
+function capWeek(days, cap) {
+  const over = () => kmOfDays(days) - cap;
+  const easy = [5, 4, 2, 0].filter((i) => days[i].type === 'easy');
+  for (const i of easy) if (over() > 0) days[i] = { ...days[i], km: Math.max(4, Math.round(days[i].km - over())) };
+  if (over() > 0 && days[5].type === 'easy') days[5] = { type: 'rest', km: 0 };
+  const l = days[6];
+  if (over() > 0 && l.type === 'lsd') days[6] = { ...l, km: Math.max(8, Math.round(l.km - over())) };
 }
 
 // 賽前 6 天依「比賽日」往回排（比賽不一定在週日，前一週的 LSD 也要改掉）
@@ -214,7 +228,7 @@ function weekDays(w, weeks, lsdHist, shr) {
   if (w.n === weeks.length) return days;                // 比賽週：由 raceWeekFix() 排
   if (w.phase === 'recov') return recovDays(w, days);
   const runs = w.phase === 'base' && w.pj < 4 ? [1, 3, 6] : [1, 3, 5, 6];   // 二、四、(六)、日（晚上跑）
-  const prevMax = Math.max(10, ...lsdHist.slice(-4));
+  const prevMax = Math.max(8, ...lsdHist.slice(-4));   // 2026-12-14：基礎期改從恢復週跑量起算，下限由 10 改 8
   let lsd = Math.min(32, Math.round(w.km * shr));
   lsd = Math.min(lsd, Math.round(prevMax * 1.1));        // 單次最長不超過近期最長 110%
   if (w.recovery) lsd = Math.min(lsd, Math.round(prevMax * .75));
@@ -222,8 +236,11 @@ function weekDays(w, weeks, lsdHist, shr) {
   const t = w.pj / Math.max(1, w.plen - 1);
   const k = weeks.filter((x) => x.phase === w.phase && x.pj < w.pj && !x.recovery).length;   // 本階段第幾個非恢復週
   const light = { type: 'fartlek', km: 0, reps: 5, on: 1 };
+  const hadRecov = weeks.some((x) => x.phase === 'recov');   // 有賽後恢復期時，基礎期前 2 週當作回歸期
   let q = { type: 'easy', km: 0 }, q2 = null;
   if (w.recovery) q = light;                                  // 恢復週只留 1 次輕量變速
+  else if (w.phase === 'base' && w.pj === 0 && hadRecov) q = { type: 'easy', km: 0, strides: true };   // 賽後回歸：第 1 週只跑輕鬆跑＋加速跑
+  else if (w.phase === 'base' && w.pj === 1 && hadRecov) q = light;                                     // 第 2 週加 1 次輕量變速，Zone 3 第 3 週起
   else if (w.phase === 'base' && w.pj < 4) { q = { type: 'fartlek', km: 0, reps: 5 + w.pj, on: 1 }; q2 = { type: 'z3', km: 0, tMin: [10, 12, 15][w.pj] || 15 }; }
   else if (w.phase === 'base') {
     q = k % 2 === 0 ? { type: 'fartlek', km: 0, reps: Math.round(6 + 2 * t), on: 2 } : { type: 'interval', km: 0, reps: Math.round(6 + 2 * t), rep: 400 };
