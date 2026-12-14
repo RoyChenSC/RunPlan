@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -56,6 +56,7 @@ function blank() {
     body: {},        // 每週身體狀況：{ 週一日期: 0 正常／1 有點痠痛／2 疼痛 }
     rule: {},        // 每週規則檢查的處理：{ 被檢查週的週一: 'applied' | 'skipped' }
     miss: {},        // 使用者按「沒跑」的日子：{ 日期: true }（列入上週檢查）
+    aiSkip: {},      // 週一 17:00「AI 分析時間」卡片按了「這週不用」：{ 被審視週的週一: true }
   };
 }
 function load() {
@@ -68,7 +69,7 @@ function load() {
     if ((d.ver || 1) < 2) { if (set.start === '2026-12-14') set.start = b.set.start; if (d.set && d.set.recovWeeks == null) set.recovWeeks = b.set.recovWeeks; }
     return {
       ...b, ...d, ver: 2, set,
-      acts: Array.isArray(d.acts) ? d.acts : [], over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {}, miss: d.miss || {},
+      acts: Array.isArray(d.acts) ? d.acts : [], over: d.over || {}, reviews: Array.isArray(d.reviews) ? d.reviews : [], feel: d.feel || {}, gone: Array.isArray(d.gone) ? d.gone : [], body: d.body || {}, rule: d.rule || {}, miss: d.miss || {}, aiSkip: d.aiSkip || {},
     };
   } catch (e) { return blank(); }
 }
@@ -631,7 +632,27 @@ function renderWeek() {
   $('#weekNote').hidden = !o;
   if (o) $('#weekNote').innerHTML = `<span class="badge ai">${o.src === 'rule' ? '規則調整' : 'AI 調整'}</span> ${esc(o.note || '本週課表已依審視調整')}`;
   renderRule();
+  renderAi();
   renderDay(days[dayIdx(selDay)], selDay);
+}
+
+// 本週頁的「AI 分析時間」卡片：每週一 17:00 起到週四顯示，審視上週、調整本週；套用 AI 回覆或按「這週不用」後隱藏
+function aiDue(now = new Date()) {
+  const t = todayKey(), cur = mondayOf(t), i = dayIdx(t);
+  if (i > 3 || (i === 0 && now.getHours() < 17)) return null;
+  const rv = addDays(cur, -7);
+  if (!weekOf(cur) || data.aiSkip[rv] || data.reviews.some((r) => r.week === rv)) return null;
+  return { rv, next: cur };
+}
+function renderAi() {
+  const box = $('#aiCard'), r = viewWeek === mondayOf(todayKey()) ? aiDue() : null;
+  box.hidden = !r;
+  if (!r) return;
+  box.innerHTML = `<div class="card-title">AI 分析時間（${md(r.rv)}–${md(addDays(r.rv, 6))}）</div>
+    <p class="hint">1. 分享給 Claude → 2. 在 Claude 複製回覆 → 3. 回來按「貼上回覆」，確認後套用到本週。</p>
+    <div class="btn-row"><button class="big-btn primary" data-ai="share">${navigator.share ? '分享給 Claude 分析' : '複製給 Claude 分析'}</button></div>
+    <div class="btn-row"><button class="big-btn" data-ai="paste">貼上 Claude 的回覆</button></div>
+    <div class="btn-row end"><button class="text-btn muted" data-ai="skip">這週不用</button></div>`;
 }
 
 // 本週頁的「上週檢查」卡片（只在看本週時顯示）
@@ -854,6 +875,22 @@ function bind() {
     });
   }
 
+  // 週一 17:00「AI 分析時間」卡片：分享／複製摘要、貼上回覆（沿用 AI 深入審視視窗檢查與套用）
+  $('#aiCard').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-ai]');
+    const r = b && aiDue();
+    if (!r) return;
+    const v = b.dataset.ai;
+    if (v === 'skip') { data.aiSkip[r.rv] = true; save(); renderAll(); toast('這週略過 AI 分析'); return; }
+    if (v === 'paste') { $('#btnReview').click(); $('#rvPaste').click(); return; }
+    const txt = buildPrompt(r.rv, r.next, data.feel[r.rv] || '');
+    if (navigator.share) {
+      try { await navigator.share({ text: txt }); } catch (err) { if (err && err.name !== 'AbortError') toast('無法分享，請改用「AI 深入審視」的複製'); }
+      return;
+    }
+    try { await navigator.clipboard.writeText(txt); toast('已複製，貼到 Claude 新對話'); } catch (err) { toast('無法複製，請改用「AI 深入審視」'); }
+  });
+
   // 全年：展開週、還原
   $('#yearList').addEventListener('click', (e) => {
     const u = e.target.closest('[data-undo]');
@@ -906,4 +943,7 @@ function bind() {
 
 bind();
 renderAll();
+// App 一直開著或從背景切回來時，重新判斷「AI 分析時間」卡片（例如週一過了 17:00）
+document.addEventListener('visibilitychange', () => { if (!document.hidden) renderAll(); });
+setInterval(() => { if (!document.hidden) renderAi(); }, 60000);
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

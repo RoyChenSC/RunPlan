@@ -28,6 +28,8 @@
       <button class="icon-btn" id="nextWeek" aria-label="下一週"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
     </header>
 
+    <div class="card" id="aiCard" hidden></div>
+
     <div class="today" id="dayCard"></div>
 
     <div class="card">
@@ -97,6 +99,11 @@
       <label class="kv"><span>Zone 3 心率（照手錶）</span><span class="z2"><input type="number" id="sZ3Lo" min="80" max="200" inputmode="numeric" placeholder="下限">–<input type="number" id="sZ3Hi" min="80" max="200" inputmode="numeric" placeholder="上限"></span></label>
       <p class="hint">Garmin Connect App →「裝置」→ 你的手錶 →「使用者設定」→「心率區間」查 Zone 2、Zone 3。沒填時 Zone 2 上限用 180 − 年齡，Zone 3 用 Zone 2 上限 +1～+15 推算。</p>
       <label class="kv col"><span>其他限制（例如：白天重訓、只能晚上跑）</span><textarea id="sLimits" rows="2"></textarea></label>
+    </div>
+    <div class="card">
+      <div class="card-title">提醒</div>
+      <a class="text-btn" href="reminder.ics" download="跑步計畫_週一AI分析.ics">加入行事曆提醒（每週一 17:00）</a>
+      <p class="hint">iPhone 會開啟「加入行事曆」，每週一 17:00 提醒你打開 App 做 AI 分析。App 在週一 17:00～週四會在本週頁最上方顯示「AI 分析時間」卡片。</p>
     </div>
     <div class="card">
       <div class="card-title">資料</div>
