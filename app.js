@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.12.0';
+const VERSION = '1.13.0';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -63,6 +63,7 @@ function blank() {
     rhr: {},         // Garmin 同步的每日靜止心率：{ 日期: 次/分 }
     sleep: {},       // Garmin 同步的每晚睡眠：{ 醒來日期: { s 總睡眠秒, d 深睡秒, r REM 秒 } }
     zones: null,     // Garmin 手錶的心率區間：{ method, max, lthr, rest, floors[5], at }；同步時自動改寫設定的 Zone 2、Zone 3
+    ivPace: null,    // 間歇配速對照卡用 ± 微調後的快段配速（秒/km）；null＝用課表建議值
   };
 }
 function load() {
@@ -940,6 +941,25 @@ function renderDay(d, k) {
   card.innerHTML = `<div class="d-when">${when} · ${md(k)}</div>
     <div class="d-title">${TYPES[d.type] || d.type}${d.type === 'rest' ? '' : ` ${amt(d)}`}</div>
     <div class="d-desc">${esc(describe(d, k))}</div>${doneTxt}${markTxt}${editBar(d, k)}`;
+  renderIv(d, k);
+}
+
+// 間歇配速對照卡（使用者 2026-12-18 要求，複雜版面）：間歇跑那天顯示 400／800 m 時間，可 ± 微調，時間可直接輸入 Garmin 時間型間歇
+const IV_ROWS = [270, 285, 300, 315, 330, 345, 360];   // 4:30–6:00/km，每 15 秒一列
+function ivSuggest(k) { return Math.round(paces(k).interval / 5) * 5; }
+function renderIv(d, k) {
+  const box = $('#ivCard');
+  if (d.type !== 'interval') { box.hidden = true; return; }
+  box.hidden = false;
+  const sug = ivSuggest(k), p = data.ivPace || sug;
+  const list = IV_ROWS.includes(p) ? IV_ROWS : [...IV_ROWS, p].sort((a, b) => a - b);   // 不在表上的配速自己插一列
+  const rows = list.map((s) => `<tr class="${s === p ? 'on' : ''}"><td>${fmtPace(s)}${s === p ? ' ★' : ''}</td><td>${fmtPace(s * 0.4)}</td><td>${fmtPace(s * 0.8)}</td><td>${fmtPace(s)}</td></tr>`).join('');
+  box.innerHTML = `<div class="card-title">間歇配速對照</div>
+    <div class="iv-pace"><span>快段配速<small>${data.ivPace ? `已微調（建議 ${fmtPace(sug)}）` : '課表建議'}</small></span>
+      <button data-iv="-5" aria-label="快 5 秒">－</button><b>${fmtPace(p)}<small>/km</small></b><button data-iv="5" aria-label="慢 5 秒">＋</button></div>
+    <div class="iv-big"><div><i>400 m</i><b>${fmtPace(p * 0.4)}</b></div><div><i>800 m</i><b>${fmtPace(p * 0.8)}</b></div></div>
+    <table class="iv-table"><thead><tr><th>配速</th><th>400 m</th><th>800 m</th><th>1000 m</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="hint">以上時間可直接輸入 Garmin Forerunner 265 的時間型間歇訓練設定。${data.ivPace ? '<button class="text-btn" data-iv="reset">回到建議</button>' : ''}</p>`;
 }
 
 function renderTags(rv) {
@@ -1060,6 +1080,14 @@ function bind() {
     if (r.error) { $('#mErr').textContent = r.error; return; }
     $('#manualForm').hidden = true;
     viewWeek = mondayOf(r.date); selDay = r.date; renderAll(); toast('已新增跑步紀錄');
+  });
+  $('#ivCard').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-iv]');
+    if (!b) return;
+    const v = b.dataset.iv;
+    if (v === 'reset') data.ivPace = null;
+    else { const p = Math.min(420, Math.max(210, (data.ivPace || ivSuggest(selDay)) + +v)); data.ivPace = p === ivSuggest(selDay) ? null : p; }
+    save(); renderAll();
   });
   $('#dayCard').addEventListener('click', (e) => {
     const ed = e.target.closest('[data-edit]');
