@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.13.1';
+const VERSION = '1.13.2';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -954,7 +954,41 @@ function renderIv(d, k) {
   box.innerHTML = ivHtml(k);
 }
 // 底部「配速」分頁（使用者 2026-12-18 要求，方便隨時查詢）：同一張卡，建議值以今天為準
-function renderIvTab() { $('#ivTab').innerHTML = ivHtml(todayKey()); }
+function renderIvTab() { $('#ivTab').innerHTML = ivHtml(todayKey()); $('#zoneGuide').innerHTML = zoneGuideHtml(); }
+// 心率區間與配速的算法說明（使用者 2026-12-18 要求）：數字取自目前設定，和課表用的一致
+const ZONE_USE = [
+  ['恢復', '很輕鬆、呼吸平穩', '暖身、緩和、恢復期走跑', ''],
+  ['有氧基礎', '能完整說話', '輕鬆跑、LSD（課表大部分在這區）', '練心肺與微血管、讓身體更會用脂肪，是全馬的地基；受傷風險低，可以累積跑量。'],
+  ['有氧耐力', '只能說短句', 'Zone 3 穩定跑，接近馬拉松配速', '提高有氧能力，讓身體習慣比賽的強度。'],
+  ['乳酸閾值', '有點難受、呼吸用力', '節奏跑、間歇快段的上限', '提高閾值與速度；很累，一週最多 1–2 次。'],
+  ['最大強度', '衝刺、撐不久', '本計畫不刻意練', '間歇時心率別衝進這區，跑太快反而容易受傷。'],
+];
+function zoneGuideHtml() {
+  const z = data.zones, s = data.set, P = paces(todayKey());
+  let ranges;   // 每區 [下限, 上限]
+  if (z) ranges = z.floors.map((f, i) => [f, i < 4 ? z.floors[i + 1] - 1 : z.max]);
+  else { const [l3, h3] = z3Range(); ranges = [null, [+s.z2Lo || null, hrCap()], [l3, h3], null, null]; }
+  const pct = (x) => (z && x ? `${Math.round((x / z.max) * 100)}%` : '');
+  const rows = ZONE_USE.map((u, i) => {
+    const r = ranges[i];
+    const hr = r ? `${r[0] || ''}${r[0] ? '–' : '≤'}${r[1]}` : '—';
+    return `<tr${i === 1 ? ' class="on"' : ''}><td>Z${i + 1}<small>${u[0]}</small></td><td>${hr}${z ? `<small>${pct(r[0])}–${pct(r[1])}</small>` : ''}</td><td>${u[2]}<small>${u[1]}</small></td></tr>`;
+  }).join('');
+  const src = z ? `來自 Garmin 手錶的跑步心率區間（${ZMETHOD[z.method] || '最大心率 %'}，最大心率 ${z.max}），每次同步自動更新。`
+    : '還沒同步到 Garmin 區間，先用設定頁填的 Zone 2／Zone 3（沒填則用推算值）。';
+  return `<div class="card-title">心率區間怎麼算、用來做什麼</div>
+    <p class="hint">${src}Garmin 預設算法：Z1 50–60%、Z2 60–70%、Z3 70–80%、Z4 80–90%、Z5 90–100% 最大心率。</p>
+    <table class="iv-table zg-table"><thead><tr><th>區間</th><th>心率</th><th>課表用在</th></tr></thead><tbody>${rows}</tbody></table>
+    <ul class="zg-list">${ZONE_USE.map((u, i) => (u[3] ? `<li><b>Z${i + 1} ${u[0]}：</b>${u[3]}</li>` : '')).join('')}</ul>
+    <div class="card-title">配速怎麼算</div>
+    <ul class="zg-list">
+      <li><b>馬拉松配速：</b>用最近成績推估全馬（Riegel 公式，指數用 1.08，因為研究發現常用的 1.06 對一般跑者推全馬太樂觀），再從目前實力逐週直線過渡到目標，比賽日剛好到目標。現在 ${fmtPace(P.mp)}/km → 目標 ${fmtPace(P.goalMP)}/km。</li>
+      <li><b>節奏跑：</b>馬拉松配速快 20 秒＝${fmtPace(P.tempo)}/km。</li>
+      <li><b>間歇快段：</b>馬拉松配速快 50 秒＝${fmtPace(P.interval)}/km（上方對照卡四捨五入到 5 秒）。</li>
+      <li><b>輕鬆跑、LSD 不看配速只看心率：</b>天氣熱、沒睡好時同樣配速心率會變高，看心率才不會練過頭；有氧變好後，同樣心率會越跑越快。</li>
+    </ul>
+    <p class="hint">參考：<a href="https://www8.garmin.com/manuals/webhelp/GUID-3B607AEB-9EB5-4BF3-A38D-1F9926BB9F65/EN-US/GUID-A8716C0B-B267-4C42-B45F-B9C7928BCA19.html" target="_blank" rel="noopener">Garmin 心率區間說明</a>、<a href="https://link.springer.com/article/10.1186/s13102-016-0052-y" target="_blank" rel="noopener">Vickers & Vertosick 2016（全馬成績預測）</a>。各區用途為一般訓練原則，非醫療建議。</p>`;
+}
 function ivHtml(k) {
   const sug = ivSuggest(k), p = data.ivPace || sug;
   const list = IV_ROWS.includes(p) ? IV_ROWS : [...IV_ROWS, p].sort((a, b) => a - b);   // 不在表上的配速自己插一列

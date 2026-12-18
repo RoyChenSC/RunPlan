@@ -249,6 +249,13 @@ details > textarea { margin-top: 8px; }
 .iv-table th { font-size: 12px; font-weight: 600; color: var(--muted); padding: 4px 2px 6px; border-bottom: 1px solid var(--line); }
 .iv-table td { padding: 7px 2px; border-bottom: 1px solid var(--line); }
 .iv-table tr.on td { background: var(--surface-2); color: var(--t-quality); font-weight: 700; }
+.zg-table { text-align: left; margin: 4px 0 10px; }
+.zg-table td { vertical-align: top; }
+.zg-table td:first-child { white-space: nowrap; font-weight: 700; width: 64px; }
+.zg-table td:nth-child(2) { white-space: nowrap; width: 72px; }
+.zg-table small { display: block; font-size: 11px; font-weight: 500; color: var(--muted); }
+.zg-list { margin: 0 0 12px; padding-left: 18px; font-size: 13.5px; line-height: 1.6; }
+.zg-list li { margin-bottom: 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .chip { min-height: 36px; padding: 0 14px; border-radius: 999px; background: var(--surface-2); color: var(--text); font-size: 14px; }
 .chip.on { background: var(--accent); color: var(--on-accent); font-weight: 600; }
