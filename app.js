@@ -2,7 +2,7 @@
 // 跑步計畫：一年馬拉松課表（固定規則產生）＋ Garmin CSV 匯入 ＋ 每週 AI 審視調整下週課表
 // 資料只存在 localStorage（key：runplan-v1），不上傳任何地方
 
-const VERSION = '1.13.0';
+const VERSION = '1.13.1';
 const KEY = 'runplan-v1';
 const DAYN = ['一', '二', '三', '四', '五', '六', '日'];
 const TYPES = {
@@ -951,10 +951,15 @@ function renderIv(d, k) {
   const box = $('#ivCard');
   if (d.type !== 'interval') { box.hidden = true; return; }
   box.hidden = false;
+  box.innerHTML = ivHtml(k);
+}
+// 底部「配速」分頁（使用者 2026-12-18 要求，方便隨時查詢）：同一張卡，建議值以今天為準
+function renderIvTab() { $('#ivTab').innerHTML = ivHtml(todayKey()); }
+function ivHtml(k) {
   const sug = ivSuggest(k), p = data.ivPace || sug;
   const list = IV_ROWS.includes(p) ? IV_ROWS : [...IV_ROWS, p].sort((a, b) => a - b);   // 不在表上的配速自己插一列
   const rows = list.map((s) => `<tr class="${s === p ? 'on' : ''}"><td>${fmtPace(s)}${s === p ? ' ★' : ''}</td><td>${fmtPace(s * 0.4)}</td><td>${fmtPace(s * 0.8)}</td><td>${fmtPace(s)}</td></tr>`).join('');
-  box.innerHTML = `<div class="card-title">間歇配速對照</div>
+  return `<div class="card-title">間歇配速對照</div>
     <div class="iv-pace"><span>快段配速<small>${data.ivPace ? `已微調（建議 ${fmtPace(sug)}）` : '課表建議'}</small></span>
       <button data-iv="-5" aria-label="快 5 秒">－</button><b>${fmtPace(p)}<small>/km</small></b><button data-iv="5" aria-label="慢 5 秒">＋</button></div>
     <div class="iv-big"><div><i>400 m</i><b>${fmtPace(p * 0.4)}</b></div><div><i>800 m</i><b>${fmtPace(p * 0.8)}</b></div></div>
@@ -1025,7 +1030,7 @@ function renderSet() {
   $('#verLine').textContent = `跑步計畫 v${VERSION}`;
 }
 
-function renderAll() { refreshPlan(); renderWeek(); renderYear(); renderSet(); }
+function renderAll() { refreshPlan(); renderWeek(); renderYear(); renderSet(); renderIvTab(); }
 
 // ---------- 事件 ----------
 function bind() {
@@ -1081,14 +1086,14 @@ function bind() {
     $('#manualForm').hidden = true;
     viewWeek = mondayOf(r.date); selDay = r.date; renderAll(); toast('已新增跑步紀錄');
   });
-  $('#ivCard').addEventListener('click', (e) => {
+  ['#ivCard', '#ivTab'].forEach((id) => $(id).addEventListener('click', (e) => {
     const b = e.target.closest('[data-iv]');
     if (!b) return;
-    const v = b.dataset.iv;
+    const v = b.dataset.iv, k = id === '#ivTab' ? todayKey() : selDay;
     if (v === 'reset') data.ivPace = null;
-    else { const p = Math.min(420, Math.max(210, (data.ivPace || ivSuggest(selDay)) + +v)); data.ivPace = p === ivSuggest(selDay) ? null : p; }
+    else { const p = Math.min(420, Math.max(210, (data.ivPace || ivSuggest(k)) + +v)); data.ivPace = p === ivSuggest(k) ? null : p; }
     save(); renderAll();
-  });
+  }));
   $('#dayCard').addEventListener('click', (e) => {
     const ed = e.target.closest('[data-edit]');
     if (ed) {
